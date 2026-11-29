@@ -10,14 +10,29 @@ import { socialRoutes } from './routes/socials';
 import { uploadRoutes } from './routes/upload';
 import { settingRoutes } from './routes/settings';
 import { qrRoutes, qrPublicRoutes } from './routes/qr';
+import { drawRoutes } from './routes/draw';
 import { adminApp } from './routes/admin';
 import type { Env } from './lib/types';
 
 const app = new Hono<{ Bindings: Env }>();
 
 // ── CORS ─────────────────────────────────────────────────────────────────────
+const ALLOWED_CORS_ORIGINS = new Set([
+  'https://sastek.org',
+  'https://cekilis.sastek.org',
+  'https://admin.sastek.org',
+  'http://localhost:4321',
+  'http://localhost:8787',
+  'http://localhost:8788',
+  'http://127.0.0.1:4321',
+  'http://127.0.0.1:8787',
+  'http://127.0.0.1:8788',
+  'http://cekilis.localhost:4321',
+  'http://cekilis.localhost:8788',
+]);
+
 app.use('*', cors({
-  origin: ['https://sastek.org', 'https://admin.sastek.org', 'http://localhost:4321', 'http://localhost:8787'],
+  origin: (origin) => (origin && ALLOWED_CORS_ORIGINS.has(origin) ? origin : null),
   credentials: true,
 }));
 
@@ -32,6 +47,7 @@ app.route('/api/socials', socialRoutes);
 app.route('/api/upload', uploadRoutes);
 app.route('/api/settings', settingRoutes);
 app.route('/api/qr', qrRoutes);
+app.route('/api/draw', drawRoutes);
 
 // ── Public QR Redirect Route (/q/:slug) ───────────────────────────────────────
 app.route('/q', qrPublicRoutes);

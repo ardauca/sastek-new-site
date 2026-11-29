@@ -138,3 +138,77 @@ export interface JwtPayload {
   username: string;
   exp: number;
 }
+
+// ── Event Draw (Çekiliş) Module Types ─────────────────────────────────────────
+
+export type DrawRoundStatus = 'open' | 'completed' | 'canceled';
+export type DrawType = 'real' | 'test';
+export type DrawStatus = 'completed' | 'canceled';
+
+export interface DrawSession {
+  id: number;
+  name: string;
+  is_active: number;
+  created_by_admin_id: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DrawRound {
+  id: number;
+  session_id: number;
+  round_number: number;
+  status: DrawRoundStatus;
+  started_at: string;
+  completed_at: string | null;
+  created_at: string;
+}
+
+export interface DrawEntry {
+  id: number;
+  session_id: number;
+  participation_round_id: number;
+  ticket_number_original: string;
+  ticket_number_normalized: string;
+  participant_name: string;
+  ip_hash: string | null;
+  created_at: string;
+}
+
+export interface DrawResult {
+  id: number;
+  session_id: number;
+  participation_round_id: number;
+  draw_number: number;
+  draw_type: DrawType;
+  draw_status: DrawStatus;
+  winning_entry_id: number;
+  winning_ticket_number: string;
+  winning_ticket_normalized: string;
+  winning_participant_name: string;
+  participant_count: number;
+  participant_pool_hash: string;
+  wheel_tickets_json: string;
+  started_at: string;
+  completed_at: string;
+  canceled_at: string | null;
+  cancel_reason: string | null;
+  created_by_admin_id: number | null;
+  created_by_admin_username: string | null;
+  canceled_by_admin_id: number | null;
+  canceled_by_admin_username: string | null;
+}
+
+export interface DrawAuditLog {
+  id: number;
+  session_id: number | null;
+  participation_round_id: number | null;
+  draw_result_id: number | null;
+  action: string;
+  reason: string | null;
+  details_json: string | null;
+  admin_id: number | null;
+  admin_username: string | null;
+  created_at: string;
+}
+

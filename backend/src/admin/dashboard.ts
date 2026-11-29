@@ -1,3 +1,6 @@
+import { drawAdminStyles, drawAdminHtml, drawAdminModals, drawStageOverlayHtml, drawAdminScript } from './draw-module';
+import { presentationModeStyles, presentationModeHtml, presentationModeScript } from './presentation-mode';
+
 export const dashboardPage = `<!DOCTYPE html>
 <html lang="tr">
 <head>
@@ -32,6 +35,7 @@ export const dashboardPage = `<!DOCTYPE html>
       display:flex; flex-direction:column;
       padding:20px 0;
       position:sticky; top:0; height:100vh;
+      overflow-y:auto;
     }
     .brand {
       padding:0 18px 18px;
@@ -70,7 +74,7 @@ export const dashboardPage = `<!DOCTYPE html>
     }
     .logout-btn:hover { border-color:var(--error);color:var(--error);background:rgba(248,113,113,.06); }
 
-    .main { flex:1; padding:24px 32px; max-width:1320px; }
+    .main { flex:1; min-width:0; padding:24px 32px; max-width:1320px; }
     .page { display:none; }
     .page.active { display:block; }
 
@@ -391,10 +395,58 @@ export const dashboardPage = `<!DOCTYPE html>
     #toast.success { border-color:var(--success);color:var(--success); }
     #toast.error   { border-color:var(--error);  color:var(--error); }
     #toast.info    { border-color:var(--signal); color:var(--signal); }
+
+    @media (max-width: 768px) {
+      .layout { flex-direction: column; }
+      .sidebar {
+        width: 100%;
+        height: auto;
+        position: static;
+        border-right: none;
+        border-bottom: 1px solid var(--border);
+        padding: 12px 0 10px;
+      }
+      .brand {
+        padding: 0 14px 10px;
+        margin-bottom: 8px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .brand p { margin-top: 0; }
+      nav {
+        display: flex;
+        overflow-x: auto;
+        gap: 4px;
+        padding: 0 10px 4px;
+        scrollbar-width: thin;
+      }
+      nav .section-label { display: none; }
+      nav a {
+        margin: 0;
+        padding: 7px 11px;
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+      .sidebar-bottom { padding: 8px 10px 0; margin-top: 4px; }
+      .main { padding: 16px 14px; max-width: 100%; }
+      .page-header { flex-direction: column; align-items: stretch; gap: 10px; }
+      .grid-2 { grid-template-columns: 1fr; }
+      .modal-backdrop { padding: 12px; }
+      .modal { padding: 18px 16px; max-height: 92vh; }
+      .modal-actions { flex-wrap: wrap; }
+    }
+    ${drawAdminStyles}
+    ${presentationModeStyles}
   </style>
 </head>
 <body>
 
+${presentationModeHtml}
+
+<template id="developerWorkspaceTemplate">
 <div class="layout">
 
   <!-- Sidebar -->
@@ -403,6 +455,10 @@ export const dashboardPage = `<!DOCTYPE html>
       <span class="brand-dot"></span>
       <h2 style="display:inline">SASTEK</h2>
       <p>Yönetim Paneli</p>
+    </div>
+    <div class="dev-mode-banner">
+      <span class="dev-mode-banner-label">⚙️ Geliştirici Modu</span>
+      <button type="button" class="btn btn-secondary btn-sm dev-return-presentation-btn" onclick="switchToPresentationMode()">🖥️ Sunum Moduna Dön</button>
     </div>
     <nav>
       <p class="section-label">GENEL</p>
@@ -415,6 +471,7 @@ export const dashboardPage = `<!DOCTYPE html>
       <a href="#" data-page="socials">🌐 Sosyal Medya</a>
       <a href="#" data-page="gallery">🖼️ Galeri</a>
       <a href="#" data-page="qr">📱 QR Kodlar</a>
+      <a href="#" data-page="draw">🎯 Çekiliş Yönetimi</a>
       <p class="section-label">SİSTEM & TEKNİK</p>
       <a href="#" data-page="developer">⚙️ Geliştirici Ayarları</a>
     </nav>
@@ -748,6 +805,8 @@ export const dashboardPage = `<!DOCTYPE html>
         </div>
       </div>
     </div>
+
+    ${drawAdminHtml}
 
     <!-- Developer Settings -->
     <div class="page" id="page-developer">
@@ -1180,6 +1239,11 @@ export const dashboardPage = `<!DOCTYPE html>
   </div>
 </div>
 
+${drawAdminModals}
+</template>
+
+${drawStageOverlayHtml}
+
 <div id="toast"></div>
 
 <script>
@@ -1190,45 +1254,75 @@ function resolveImageUrl(url) {
   return url;
 }
 
-// ── Routing ──────────────────────────────────────────────────────────────────
-document.querySelectorAll('nav a').forEach(a => {
-  a.addEventListener('click', e => {
-    e.preventDefault();
-    const page = a.dataset.page;
-    document.querySelectorAll('nav a').forEach(x => x.classList.remove('active'));
-    document.querySelectorAll('.page').forEach(x => x.classList.remove('active'));
-    a.classList.add('active');
-    document.getElementById('page-' + page).classList.add('active');
-    if (page === 'shops') loadShops();
-    if (page === 'events') loadEvents();
-    if (page === 'team') loadTeam();
-    if (page === 'sponsors') loadSponsors();
-    if (page === 'socials') loadSocials();
-    if (page === 'gallery') loadGallery();
-    if (page === 'qr') loadQrs();
-    if (page === 'developer') loadSiteSettings();
+// ── Developer Workspace Mount Bindings & Cache Cleanup ───────────────────────
+function initDeveloperWorkspaceBindings() {
+  document.querySelectorAll('#developerWorkspaceHost nav a').forEach(a => {
+    a.addEventListener('click', e => {
+      e.preventDefault();
+      if (typeof isDeveloperMode === 'function' && !isDeveloperMode()) return;
+      const page = a.dataset.page;
+      document.querySelectorAll('#developerWorkspaceHost nav a').forEach(x => x.classList.remove('active'));
+      document.querySelectorAll('#developerWorkspaceHost .page').forEach(x => x.classList.remove('active'));
+      a.classList.add('active');
+      document.getElementById('page-' + page)?.classList.add('active');
+      if (page === 'shops') loadShops();
+      if (page === 'events') loadEvents();
+      if (page === 'team') loadTeam();
+      if (page === 'sponsors') loadSponsors();
+      if (page === 'socials') loadSocials();
+      if (page === 'gallery') loadGallery();
+      if (page === 'qr') loadQrs();
+      if (page === 'draw') loadDrawModule();
+      if (page === 'developer') loadSiteSettings();
+    });
   });
-});
+
+  const logoutBtn = document.getElementById('logoutBtn');
+  if (logoutBtn) {
+    logoutBtn.onclick = () => performAdminLogout();
+  }
+
+  bindFilePreview('shopLogoFile', 'shopLogoPreview');
+  bindFilePreview('eventImgFile', 'eventImgPreview');
+  bindFilePreview('sponsorLogoFile', 'sponsorLogoPreview');
+  bindFilePreview('galleryFile', 'galleryPreview');
+
+  ['shops', 'events', 'team', 'sponsors', 'socials', 'gallery', 'qr'].forEach(setupBulkSelect);
+}
+
+function clearDeveloperClientCaches() {
+  categories = [];
+  allShopsData = [];
+  allEventsData = [];
+  allTeamData = [];
+  allSponsorsData = [];
+  allSocialsData = [];
+  allGalleryData = [];
+  sessionCustomTags.clear();
+  allQrData = [];
+  currentViewingQr = null;
+  if (typeof clearDrawClientCaches === 'function') clearDrawClientCaches();
+}
 
 function toast(msg, type = 'success') {
   const t = document.getElementById('toast');
+  if (!t) return;
   t.textContent = msg;
   t.className = 'show ' + type;
   setTimeout(() => t.className = '', 3000);
 }
 
-document.getElementById('logoutBtn').onclick = async () => {
-  await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
-  window.location.href = '/admin/';
-};
-
 async function checkAuth() {
   const r = await fetch('/api/auth/me', { credentials: 'include' });
-  if (!r.ok) window.location.href = '/admin/';
+  if (!r.ok) {
+    window.location.href = '/admin/';
+    return false;
+  }
+  return true;
 }
 
-function openModal(id) { document.getElementById(id).classList.add('open'); }
-function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+function openModal(id) { document.getElementById(id)?.classList.add('open'); }
+function closeModal(id) { document.getElementById(id)?.classList.remove('open'); }
 
 async function uploadFile(file, folder) {
   const fd = new FormData();
@@ -1257,10 +1351,7 @@ function bindFilePreview(inputId, previewId) {
     });
   });
 }
-bindFilePreview('shopLogoFile', 'shopLogoPreview');
-bindFilePreview('eventImgFile', 'eventImgPreview');
-bindFilePreview('sponsorLogoFile', 'sponsorLogoPreview');
-bindFilePreview('galleryFile', 'galleryPreview');
+// (bindFilePreview calls are executed inside initDeveloperWorkspaceBindings on Developer Mode mount)
 
 // ── Developer Actions & Settings ─────────────────────────────────────────────
 async function loadSiteSettings() {
@@ -1335,7 +1426,7 @@ function setupBulkSelect(moduleName) {
     if (e.target?.classList?.contains(moduleName + '-select-cb')) syncHeaderState();
   });
 }
-['shops', 'events', 'team', 'sponsors', 'socials', 'gallery', 'qr'].forEach(setupBulkSelect);
+// (setupBulkSelect calls are executed inside initDeveloperWorkspaceBindings on Developer Mode mount)
 
 function getSelectedIds(moduleName) {
   return Array.from(document.querySelectorAll('.' + moduleName + '-select-cb:checked')).map(cb => Number(cb.value));
@@ -1399,6 +1490,7 @@ async function bulkDelete(moduleName, reloadFn) {
 
 // ── Stats ─────────────────────────────────────────────────────────────────────
 async function loadStats() {
+  if (typeof isDeveloperMode === 'function' && !isDeveloperMode()) return;
   const [shops, events, team, sponsors, gallery, qrs] = await Promise.all([
     fetch('/api/shops/admin/all', { credentials: 'include' }).then(r => r.json()).catch(()=>[]),
     fetch('/api/events/admin/all', { credentials: 'include' }).then(r => r.json()).catch(()=>[]),
@@ -2501,8 +2593,19 @@ async function downloadQrSvg() {
   }
 }
 
-// Init
-checkAuth().then(loadStats);
+${drawAdminScript}
+${presentationModeScript}
+
+// Init — Her açılışta ve yenilemede varsayılan olarak Sunum Modunda başlar
+checkAuth().then(async (authenticated) => {
+  if (!authenticated) return;
+  const hasStageHash = Boolean(window.location.hash && window.location.hash.startsWith('#draw-stage='));
+  await switchToPresentationMode({ skipLoad: hasStageHash });
+  if (hasStageHash) {
+    await restoreDrawStageFromUrlHash();
+    startPresentationPolling();
+  }
+});
 </script>
 </body>
 </html>`;

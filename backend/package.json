@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "wrangler dev src/index.ts",
     "deploy": "wrangler deploy src/index.ts",
-    "type-check": "tsc --noEmit"
+    "type-check": "tsc --noEmit",
+    "test": "node tests/draw.test.mjs"
   },
   "dependencies": {
     "hono": "^4.6.0",
