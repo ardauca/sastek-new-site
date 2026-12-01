@@ -407,16 +407,17 @@ export const drawAdminStyles = `
 `;
 
 export const drawAdminHtml = `
-    <!-- Event Draw (Çekiliş Yönetimi) -->
-    <div class="page" id="page-draw">
+    <!-- Event Draw (Çekiliş Yönetimi — Sunum Modu Ana Çalışma Alanı) -->
+    <div class="page active" id="page-draw">
       <div class="page-header">
         <div>
           <h1>Çekiliş Yönetimi</h1>
           <p class="page-sub">Etkinlik oturumlarını seçin, canlı bilet katılımlarını takip edin, çark çekilişini ve çekiliş defterini yönetin.</p>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn btn-secondary" id="btnDeactivateAllSessions" onclick="deactivateAllDrawSessions()" style="display:none;">⏸️ Aktif Oturumu Kapat</button>
-          <button class="btn btn-primary" onclick="openCreateSessionModal()">+ Yeni Oturum</button>
+          <button type="button" class="btn btn-secondary" id="btnToggleDrawNames" onclick="toggleDrawNamesVisibility()">👁️ İsimleri Göster</button>
+          <button type="button" class="btn btn-secondary" id="btnDeactivateAllSessions" onclick="deactivateAllDrawSessions()" style="display:none;">⏸️ Aktif Oturumu Kapat</button>
+          <button type="button" class="btn btn-primary" onclick="openCreateSessionModal()">+ Yeni Oturum</button>
         </div>
       </div>
 
@@ -430,7 +431,7 @@ export const drawAdminHtml = `
         <!-- Session Selector View -->
         <div id="drawSessionsListWrap">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:10px;flex-wrap:wrap;">
-            <span style="font-size:.76rem;color:var(--muted);">Bir oturum seçtiğinizde o oturum otomatik olarak <b>aktif</b> olur ve <code>cekilis.sastek.org</code> üzerinden katılım başlar.</span>
+            <span style="font-size:.76rem;color:var(--muted);">Bir oturum seçtiğinizde o oturum otomatik olarak <b>aktif</b> olur ve QR kodu okutan katılımcılar bu oturuma kaydedilir.</span>
           </div>
           <div class="draw-sessions-grid" id="drawSessionsGrid"></div>
         </div>
@@ -463,10 +464,6 @@ export const drawAdminHtml = `
             <div class="draw-kpi-box">
               <div class="kpi-label">DÖNEM KATILIMCI / BİLET</div>
               <div class="kpi-val" id="drawKpiEntryCount" style="color:var(--signal);">0</div>
-            </div>
-            <div class="draw-kpi-box">
-              <div class="kpi-label">KATILIM BAĞLANTISI</div>
-              <div class="kpi-val" style="font-size:.82rem;color:var(--muted);margin-top:4px;"><code>cekilis.sastek.org</code></div>
             </div>
           </div>
 
@@ -729,6 +726,8 @@ let drawSessionsCache = [];
 let currentDrawSessionId = null;
 let currentDrawSelectedRoundId = null;
 let currentDrawDetailData = null;
+let lastDrawHistoryData = null;
+let drawShowNames = false; // Her açılış ve yenilemede varsayılan olarak gizli (•••)
 let drawPollTimer = null;
 let drawSearchDebounceTimer = null;
 let drawHistoryDebounceTimer = null;
@@ -738,6 +737,24 @@ let activeStageData = null;
 let wheelAnimFrameId = null;
 let wheelIsSpinning = false;
 let currentWheelRotation = 0;
+
+function formatMaskedName(name) {
+  if (drawShowNames) return escapeHtml(name || '—');
+  return '<span style="color:var(--muted);letter-spacing:.12em;" title="İsim gizli (Üstteki İsimleri Göster düğmesiyle açabilirsiniz)">•••</span>';
+}
+
+function syncDrawNamesToggleButton() {
+  const btn = document.getElementById('btnToggleDrawNames');
+  if (!btn) return;
+  btn.textContent = drawShowNames ? '🙈 İsimleri Gizle' : '👁️ İsimleri Göster';
+}
+
+function toggleDrawNamesVisibility() {
+  drawShowNames = !drawShowNames;
+  syncDrawNamesToggleButton();
+  if (currentDrawDetailData) renderDrawSessionDetail(currentDrawDetailData);
+  if (lastDrawHistoryData) renderDrawHistoryData(lastDrawHistoryData);
+}
 
 function stopDrawPolling() {
   if (drawPollTimer) {
@@ -754,16 +771,53 @@ function clearDrawClientCaches() {
   currentDrawSessionId = null;
   currentDrawSelectedRoundId = null;
   currentDrawDetailData = null;
+  lastDrawHistoryData = null;
+  drawShowNames = false;
+  syncDrawNamesToggleButton();
+
+  // Reset UI view back to Sessions overview and purge any previously rendered participant/winner DOM
+  const detailWrap = document.getElementById('drawSessionDetailWrap');
+  const listWrap = document.getElementById('drawSessionsListWrap');
+  const subSessions = document.getElementById('drawSubviewSessions');
+  const subHistory = document.getElementById('drawSubviewHistory');
+  const tabSessionsBtn = document.getElementById('drawTabSessionsBtn');
+  const tabHistoryBtn = document.getElementById('drawTabHistoryBtn');
+  if (detailWrap) detailWrap.style.display = 'none';
+  if (listWrap) listWrap.style.display = 'block';
+  if (subSessions) subSessions.style.display = 'block';
+  if (subHistory) subHistory.style.display = 'none';
+  tabSessionsBtn?.classList.add('active');
+  tabHistoryBtn?.classList.remove('active');
+
+  const entrySearch = document.getElementById('drawEntrySearchInput');
+  const histSearch = document.getElementById('drawHistorySearch');
+  if (entrySearch) entrySearch.value = '';
+  if (histSearch) histSearch.value = '';
+
+  const resultBanner = document.getElementById('drawRoundResultBanner');
+  if (resultBanner) {
+    resultBanner.style.display = 'none';
+    resultBanner.innerHTML = '';
+  }
+  for (const id of [
+    'drawEntriesTableBody',
+    'drawSessionHistoryBody',
+    'drawHistoryTableBody',
+    'drawAuditTableBody',
+  ]) {
+    const el = document.getElementById(id);
+    if (el) el.innerHTML = '';
+  }
 }
 
 function startDrawPollingIfNeeded() {
   stopDrawPolling();
   drawPollTimer = setInterval(() => {
     if (document.hidden) return;
-    if (typeof isDeveloperMode === 'function' && !isDeveloperMode()) return;
+    if (typeof isDeveloperMode === 'function' && isDeveloperMode()) return;
     const drawPage = document.getElementById('page-draw');
     const stageOpen = document.getElementById('drawStageOverlay')?.classList.contains('open');
-    if (!drawPage || !drawPage.classList.contains('active') || stageOpen) return;
+    if (!drawPage || stageOpen) return;
     if (currentDrawSessionId && document.getElementById('drawSessionDetailWrap')?.style.display !== 'none') {
       loadDrawSessionDetail(currentDrawSessionId, currentDrawSelectedRoundId, true);
     }
@@ -848,15 +902,52 @@ function renderDrawSessionsGrid() {
           <div>Dönem<b>\${s.current_round_number || 1}. Dönem</b></div>
           <div> Mevcut Bilet<b>\${s.current_entry_count || 0}</b></div>
         </div>
-        <div style="display:flex;gap:8px;margin-top:auto;">
+        <div style="display:flex;gap:8px;margin-top:auto;flex-wrap:wrap;">
           <button class="btn \${isActive ? 'btn-primary' : 'btn-secondary'}" style="flex:1;justify-content:center;" onclick="selectAndActivateDrawSession(\${s.id})">
             \${isActive ? '⚙️ Yönetime Gir' : '⚡ Oturumu Seç & Aktif Et'}
           </button>
           \${!isActive ? \`<button class="btn btn-ghost btn-sm" onclick="inspectDrawSessionWithoutActivating(\${s.id})" title="Aktif oturumu değiştirmeden incele">İncele</button>\` : ''}
+          <button class="btn btn-danger btn-sm" \${isActive ? 'disabled style="opacity:.4;cursor:not-allowed;" title="Aktif oturum kaldırılamaz; önce pasife alın"' : \`onclick="removeDrawSession(\${s.id})" title="Oturumu listeden kaldır"\`}>🗑️</button>
         </div>
       </div>
     \`;
   }).join('');
+}
+
+async function removeDrawSession(sessionId) {
+  const target = (drawSessionsCache || []).find(s => Number(s.id) === Number(sessionId));
+  const label = target ? target.name : ('Oturum #' + sessionId);
+  if (target && Number(target.is_active) === 1) {
+    toast('Aktif oturum kaldırılamaz. Önce aktif oturumu kapatın.', 'error');
+    return;
+  }
+  const msg = \`"\${label}" oturumunu listeden kaldırmak istiyor musunuz?\\n\\nGeçmiş çekiliş ve denetim kayıtları veritabanında korunacaktır.\`;
+  if (!confirm(msg)) return;
+
+  try {
+    const r = await fetch(\`/api/draw/admin/sessions/\${Number(sessionId)}\`, {
+      method: 'DELETE',
+      credentials: 'include'
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      toast(data.error || 'Oturum kaldırılamadı', 'error');
+      return;
+    }
+    toast(\`"\${label}" kaldırıldı ✓\`);
+    if (Number(currentDrawSessionId) === Number(sessionId)) {
+      currentDrawSessionId = null;
+      currentDrawSelectedRoundId = null;
+      currentDrawDetailData = null;
+      const detWrap = document.getElementById('drawSessionDetailWrap');
+      const listWrap = document.getElementById('drawSessionsListWrap');
+      if (detWrap) detWrap.style.display = 'none';
+      if (listWrap) listWrap.style.display = 'block';
+    }
+    await loadDrawSessionsList();
+  } catch {
+    toast('Sunucu bağlantı hatası', 'error');
+  }
 }
 
 function openCreateSessionModal() {
@@ -1071,7 +1162,7 @@ function renderDrawSessionDetail(data) {
         </div>
         <div style="display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;">
           <span class="ticket-mono" style="font-size:1.5rem;color:#fff;">\${escapeHtml(dr.winning_ticket_number)}</span>
-          <span style="font-size:.82rem;color:var(--muted);">Katılımcı: <b style="color:var(--text);">\${escapeHtml(dr.winning_participant_name)}</b></span>
+          <span style="font-size:.82rem;color:var(--muted);">Katılımcı: <b style="color:var(--text);">\${formatMaskedName(dr.winning_participant_name)}</b></span>
         </div>
         \${isCanceled && dr.cancel_reason ? \`<div style="font-size:.74rem;color:var(--error);margin-top:4px;">İptal Nedeni: \${escapeHtml(dr.cancel_reason)}</div>\` : ''}
       </div>
@@ -1128,7 +1219,7 @@ function renderDrawSessionDetail(data) {
       <tr>
         <td style="color:var(--muted);font-size:.73rem;">\${entries.length - idx}</td>
         <td><span class="ticket-mono">\${escapeHtml(e.ticket_number_original)}</span></td>
-        <td><b>\${escapeHtml(e.participant_name)}</b></td>
+        <td><b>\${formatMaskedName(e.participant_name)}</b></td>
         <td style="font-size:.74rem;color:var(--muted);">\${formatTrDateTime(e.created_at)}</td>
       </tr>
     \`).join('');
@@ -1150,7 +1241,7 @@ function renderDrawSessionDetail(data) {
             : '<span class="badge badge-active">✓ Tamamlandı</span>'}
         </td>
         <td><span class="ticket-mono">\${escapeHtml(d.winning_ticket_number)}</span></td>
-        <td>\${escapeHtml(d.winning_participant_name)}</td>
+        <td>\${formatMaskedName(d.winning_participant_name)}</td>
         <td>\${d.participant_count}</td>
         <td style="font-size:.73rem;color:var(--muted);">\${formatTrDateTime(d.completed_at)}</td>
         <td style="white-space:nowrap;">
@@ -1331,8 +1422,16 @@ async function loadDrawHistory() {
     const r = await fetch('/api/draw/admin/history?' + params.toString(), { credentials: 'include' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const data = await r.json();
+    lastDrawHistoryData = data;
+    renderDrawHistoryData(data);
+  } catch (err) {
+    toast('Çekiliş geçmişi yüklenemedi', 'error');
+  }
+}
 
+function renderDrawHistoryData(data) {
     const tbody = document.getElementById('drawHistoryTableBody');
+    if (!tbody) return;
     const results = data.results || [];
     if (!results.length) {
       tbody.innerHTML = '<tr><td colspan="10" style="text-align:center;color:var(--muted);padding:34px 0;font-size:.82rem;">Filtrelere uygun çekiliş kaydı bulunamadı.</td></tr>';
@@ -1351,7 +1450,7 @@ async function loadDrawHistory() {
               : '<span class="badge badge-active">✓ Tamamlandı</span>'}
           </td>
           <td><span class="ticket-mono" style="font-size:.9rem;">\${escapeHtml(row.winning_ticket_number)}</span></td>
-          <td><b>\${escapeHtml(row.winning_participant_name)}</b></td>
+          <td><b>\${formatMaskedName(row.winning_participant_name)}</b></td>
           <td>
             <div>\${row.participant_count} bilet</div>
             <span class="hash-pill" title="SHA-256 Havuz Özeti: \${escapeHtml(row.participant_pool_hash)}">\${escapeHtml((row.participant_pool_hash || '').slice(0, 12))}…</span>
@@ -1372,12 +1471,14 @@ async function loadDrawHistory() {
     }
 
     const auditBody = document.getElementById('drawAuditTableBody');
+    if (!auditBody) return;
     const audits = data.audit_logs || [];
     const actionLabels = {
       session_created: 'Oturum Oluşturuldu',
       session_created_and_activated: 'Oturum Oluşturuldu & Aktif Edildi',
       session_activated: 'Oturum Aktif Edildi',
       session_deactivated: 'Aktif Oturum Kapatıldı',
+      session_removed: 'Oturum Kaldırıldı',
       draw_completed: 'Gerçek Çekiliş Tamamlandı',
       test_draw_completed: 'Test Çekilişi Yapıldı',
       draw_reset_and_new_round: 'Çekiliş İptal Edildi & Yeni Dönem Açıldı',
@@ -1397,9 +1498,6 @@ async function loadDrawHistory() {
         </tr>
       \`).join('');
     }
-  } catch (err) {
-    toast('Çekiliş geçmişi yüklenemedi', 'error');
-  }
 }
 
 // ── Projection Wheel & Winner Stage (Strictly Ticket Numbers Only!) ───────────
@@ -1638,8 +1736,11 @@ function exitDrawStageOverlay() {
     history.replaceState(null, '', window.location.pathname);
   }
 
-  if (typeof isDeveloperMode === 'function' && !isDeveloperMode() && typeof loadPresentationState === 'function') {
-    loadPresentationState(true);
+  if (typeof isDeveloperMode === 'function' && !isDeveloperMode()) {
+    loadDrawSessionsList();
+    if (currentDrawSessionId && document.getElementById('drawSessionDetailWrap')?.style.display !== 'none') {
+      loadDrawSessionDetail(currentDrawSessionId, currentDrawSelectedRoundId, true);
+    }
   }
 }
 
@@ -1670,11 +1771,9 @@ async function restoreDrawStageFromUrlHash() {
     document.body.style.overflow = 'hidden';
   }
 
-  // Keep Sunum Modu intact on hash reload: never mount developer workspace or fetch admin lists
+  // Keep Sunum Modu intact on hash reload: never mount developer workspace or fetch general admin lists
   const opened = await openStageByResultId(resultId, true);
-  if (typeof isDeveloperMode === 'function' && !isDeveloperMode() && typeof loadPresentationState === 'function') {
-    await loadPresentationState(true);
-  }
+  await loadDrawModule();
 
   if (!opened && overlay) {
     overlay.classList.remove('open');

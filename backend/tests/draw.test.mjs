@@ -119,6 +119,7 @@ function createFullSastekTestEnv() {
   const migrateV4 = fs.readFileSync(path.join(BACKEND_ROOT, 'migrate_v4.sql'), 'utf8');
   const migrateV5 = fs.readFileSync(path.join(BACKEND_ROOT, 'migrate_v5.sql'), 'utf8');
   const migrateV9 = fs.readFileSync(path.join(BACKEND_ROOT, 'migrate_v9.sql'), 'utf8');
+  const migrateV10 = fs.readFileSync(path.join(BACKEND_ROOT, 'migrate_v10.sql'), 'utf8');
 
   db.execSql(baseSchema);
   db.execSql(migrateV4);
@@ -133,13 +134,15 @@ function createFullSastekTestEnv() {
       VALUES (1, 'cekilis', 'https://cekilis.sastek.org', 'SASTEK Etkinlik Çekilişi', 1, 1);
   `);
 
-  // Apply the new V9 Draw Module migration
+  // Apply the V9 & V10 Draw Module migrations
   db.execSql(migrateV9);
+  db.execSql(migrateV10);
 
   const env = {
     DB: db,
     MEDIA: {},
     JWT_SECRET: 'test-jwt-secret-sastek-2026-secure',
+    DEVELOPER_PIN: '4829',
   };
 
   const waitUntilPromises = [];
@@ -300,8 +303,10 @@ test('Integration: Security boundaries block unauthenticated, forged-JWT, and cr
 
   const adminEndpoints = [
     ['GET', '/api/draw/admin/presentation'],
+    ['POST', '/api/draw/admin/verify-dev-pin'],
     ['GET', '/api/draw/admin/sessions'],
     ['POST', '/api/draw/admin/sessions'],
+    ['DELETE', '/api/draw/admin/sessions/1'],
     ['POST', '/api/draw/admin/sessions/deactivate'],
     ['GET', '/api/draw/admin/sessions/1'],
     ['POST', '/api/draw/admin/sessions/1/activate'],
@@ -777,13 +782,13 @@ test('Regression: Existing SASTEK shops, QR redirect (/q/:slug), and Admin Dashb
   assert.match(qrRedirect.headers.get('Cache-Control') || '', /no-store/);
   await Promise.all(waitUntilPromises);
 
-  // Admin dashboard HTML includes both existing modules AND new Çekiliş Yönetimi module
+  // Admin dashboard HTML includes existing modules inside Developer Mode AND Çekiliş Yönetimi in Presentation Mode
   const dashHtmlRes = await callWorker(env, executionCtx, '/admin/dashboard');
   assert.equal(dashHtmlRes.status, 200);
   const dashHtml = await dashHtmlRes.text();
   assert.match(dashHtml, /data-page="shops"/);
   assert.match(dashHtml, /data-page="qr"/);
-  assert.match(dashHtml, /data-page="draw"/);
+  assert.match(dashHtml, /id="page-draw"/);
   assert.match(dashHtml, /Çekiliş Yönetimi/);
 });
 
@@ -1294,13 +1299,13 @@ test('Presentation Mode API: Enforces auth/Origin and returns strictly anonymous
   }
 });
 
-test('Presentation Mode UI: Defaults to Presentation Mode, isolates Developer DOM inside <template>, never persists mode, and has valid JS syntax', async () => {
+test('Presentation Mode UI: Hosts Çekiliş Yönetimi directly, masks names by default, isolates general admin DOM, uses direct PIN modal, and has valid JS syntax', async () => {
   const { env, executionCtx } = createFullSastekTestEnv();
   const res = await callWorker(env, executionCtx, '/admin/dashboard');
   assert.equal(res.status, 200);
   const html = await res.text();
 
-  // 1. Presentation workspace, host container, gate modal, and stage overlay exist outside <template>
+  // 1. Presentation workspace (with #page-draw), draw modals, PIN modal, and stage overlay exist outside <template>
   const tplStart = html.indexOf('<template id="developerWorkspaceTemplate">');
   const tplEnd = html.indexOf('</template>', tplStart);
   assert.ok(tplStart > 0 && tplEnd > tplStart, 'developerWorkspaceTemplate must exist');
@@ -1309,20 +1314,26 @@ test('Presentation Mode UI: Defaults to Presentation Mode, isolates Developer DO
   const insideTemplate = html.slice(tplStart, tplEnd);
 
   assert.ok(outsideTemplate.includes('id="presentationWorkspace"'));
+  assert.ok(outsideTemplate.includes('id="page-draw"'));
+  assert.ok(outsideTemplate.includes('id="btnToggleDrawNames"'));
   assert.ok(outsideTemplate.includes('id="developerWorkspaceHost"'));
   assert.ok(outsideTemplate.includes('id="devModeGateModal"'));
-  assert.ok(outsideTemplate.includes('id="devModeConfirmCheckbox"'));
+  assert.ok(outsideTemplate.includes('id="devModePinInput"'));
   assert.ok(outsideTemplate.includes('id="drawStageOverlay"'));
 
-  // 2. Management DOM (sidebar, QR, shops, team, developer settings, draw participant tables) is strictly inside <template>
+  // Removed UI items must NOT exist
+  assert.equal(html.includes('Seyirciye Güvenli Görünüm'), false, 'Removed subtitle must not appear');
+  assert.equal(outsideTemplate.includes('KATILIM BAĞLANTISI'), false, 'Participation URL KPI box must be removed');
+  assert.equal(insideTemplate.includes('data-page="draw"'), false, 'No duplicate draw tab inside Developer Mode');
+  assert.equal(insideTemplate.includes('id="page-draw"'), false, 'No duplicate #page-draw inside Developer Mode');
+
+  // 2. General SASTEK management DOM (sidebar, QR, shops, team, developer settings) stays strictly inside <template>
   for (const devMarker of [
     '<aside class="sidebar">',
     'id="page-shops"',
     'id="page-qr"',
     'id="page-team"',
     'id="page-developer"',
-    'id="drawEntriesTableBody"',
-    'id="drawHistoryTableBody"',
     'onclick="switchToPresentationMode()"',
   ]) {
     assert.ok(insideTemplate.includes(devMarker), `${devMarker} must reside inside developerWorkspaceTemplate`);
@@ -1333,13 +1344,18 @@ test('Presentation Mode UI: Defaults to Presentation Mode, isolates Developer DO
     );
   }
 
-  // 3. Presentation mode controller never persists mode in localStorage or sessionStorage
+  // 3. Presentation mode never persists mode in Web Storage & names default to masked (drawShowNames = false)
   const presSource = fs.readFileSync(
     path.join(BACKEND_ROOT, 'src', 'admin', 'presentation-mode.ts'),
     'utf8'
   );
+  const drawModSource = fs.readFileSync(
+    path.join(BACKEND_ROOT, 'src', 'admin', 'draw-module.ts'),
+    'utf8'
+  );
   assert.equal(/localStorage|sessionStorage/.test(presSource), false, 'Mode must never be persisted in Web Storage');
   assert.match(presSource, /let currentAdminMode = 'presentation'/);
+  assert.match(drawModSource, /let drawShowNames = false;/);
 
   // 4. Verify generated <script> block in /admin/dashboard parses cleanly with zero JS syntax errors
   const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
@@ -1347,4 +1363,332 @@ test('Presentation Mode UI: Defaults to Presentation Mode, isolates Developer DO
   assert.doesNotThrow(() => {
     new Function(scriptMatch[1]);
   }, 'Generated /admin/dashboard script must be 100% syntactically valid JavaScript');
+
+  // 5. Verify Developer Mode -> Presentation Mode cleanup resets detail DOM & unmasked tables
+  assert.match(drawModSource, /detailWrap\.style\.display = 'none'/);
+  assert.match(drawModSource, /listWrap\.style\.display = 'block'/);
+  for (const clearedId of [
+    'drawRoundResultBanner',
+    'drawEntriesTableBody',
+    'drawSessionHistoryBody',
+    'drawHistoryTableBody',
+    'drawAuditTableBody',
+  ]) {
+    assert.ok(
+      drawModSource.includes(clearedId),
+      `clearDrawClientCaches must clear ${clearedId} DOM on returning to Presentation Mode`
+    );
+  }
+});
+
+test('Revision: Soft-delete blocks active session (409), allows passive delete, prevents double audit, returns 404 everywhere, and allows name reuse', async () => {
+  const { db, env, executionCtx } = createFullSastekTestEnv();
+  const cookie = await setupAndLoginAdmin(env, executionCtx);
+
+  const s1 = await (
+    await callWorker(env, executionCtx, '/api/draw/admin/sessions', {
+      method: 'POST',
+      cookie,
+      body: { name: 'Oturum 1', activate: true },
+    })
+  ).json();
+  assert.equal(s1.ok, true);
+
+  await callWorker(env, executionCtx, '/api/draw/entries', {
+    method: 'POST',
+    headers: { 'CF-Connecting-IP': '10.91.0.1', 'User-Agent': 'DelPhone-1' },
+    body: { ticket_number: '00555', participant_name: 'Deneme Katılımcı' },
+  });
+
+  await callWorker(env, executionCtx, `/api/draw/admin/sessions/${s1.session_id}/draw`, {
+    method: 'POST',
+    cookie,
+    body: { draw_type: 'real' },
+  });
+
+  // 1. Attempting to DELETE an ACTIVE session MUST be blocked by backend with 409!
+  const activeDelRes = await callWorker(env, executionCtx, `/api/draw/admin/sessions/${s1.session_id}`, {
+    method: 'DELETE',
+    cookie,
+  });
+  assert.equal(activeDelRes.status, 409);
+  assert.equal((await activeDelRes.json()).code, 'ACTIVE_SESSION_CANNOT_BE_DELETED');
+
+  // 2. Deactivate first -> then concurrent double DELETE -> strictly [200, 404] and strictly ONE 'session_removed' audit row!
+  const deact = await callWorker(env, executionCtx, '/api/draw/admin/sessions/deactivate', {
+    method: 'POST',
+    cookie,
+  });
+  assert.equal(deact.status, 200);
+
+  const [delA, delB] = await Promise.all([
+    callWorker(env, executionCtx, `/api/draw/admin/sessions/${s1.session_id}`, {
+      method: 'DELETE',
+      cookie,
+    }),
+    callWorker(env, executionCtx, `/api/draw/admin/sessions/${s1.session_id}`, {
+      method: 'DELETE',
+      cookie,
+    }),
+  ]);
+  assert.deepEqual([delA.status, delB.status].sort(), [200, 404]);
+
+  const removalAudits = db._rawSqlite
+    .prepare("SELECT COUNT(*) AS cnt FROM draw_audit_logs WHERE session_id = ? AND action = 'session_removed'")
+    .get(s1.session_id);
+  assert.equal(removalAudits.cnt, 1, 'Concurrent double DELETE must produce strictly 1 session_removed audit log');
+
+  // 3. Public /active & admin /sessions exclude the removed session
+  const activeNow = await (await callWorker(env, executionCtx, '/api/draw/active')).json();
+  assert.equal(activeNow.active, false);
+
+  const sessionsAfter = await (
+    await callWorker(env, executionCtx, '/api/draw/admin/sessions', { cookie })
+  ).json();
+  assert.equal(sessionsAfter.length, 0);
+
+  // 4. Soft-deleted session MUST return 404 on GET, activate, draw, reset, and new-round!
+  const deletedChecks = [
+    ['GET', `/api/draw/admin/sessions/${s1.session_id}`, undefined],
+    ['POST', `/api/draw/admin/sessions/${s1.session_id}/activate`, undefined],
+    ['POST', `/api/draw/admin/sessions/${s1.session_id}/draw`, { draw_type: 'real' }],
+    ['POST', `/api/draw/admin/sessions/${s1.session_id}/reset`, { reason: 'Silinmiş oturum testi' }],
+    ['POST', `/api/draw/admin/sessions/${s1.session_id}/new-round`, { reason: 'Silinmiş oturum yeni tur' }],
+  ];
+  for (const [method, url, body] of deletedChecks) {
+    const res = await callWorker(env, executionCtx, url, { method, cookie, body });
+    assert.equal(res.status, 404, `${method} ${url} on deleted session must return 404`);
+  }
+
+  // 5. Historical draw result & 'session_removed' audit log remain 100% preserved
+  const history = await (
+    await callWorker(env, executionCtx, '/api/draw/admin/history', { cookie })
+  ).json();
+  assert.equal(history.results.length, 1);
+  assert.equal(history.results[0].winning_ticket_number, '00555');
+  assert.equal(history.results[0].session_id, s1.session_id);
+
+  // 6. Creating a brand-new session with the SAME name ('Oturum 1') succeeds with a distinct session_id!
+  const recreatedRes = await callWorker(env, executionCtx, '/api/draw/admin/sessions', {
+    method: 'POST',
+    cookie,
+    body: { name: 'Oturum 1', activate: true },
+  });
+  assert.equal(recreatedRes.status, 201);
+  const recreated = await recreatedRes.json();
+  assert.notEqual(recreated.session_id, s1.session_id);
+});
+
+test('Revision Race: Concurrent DELETE vs activate / reset / new-round can NEVER leave a deleted session active', async () => {
+  const { db, env, executionCtx } = createFullSastekTestEnv();
+  const cookie = await setupAndLoginAdmin(env, executionCtx);
+
+  // Case A: Concurrent DELETE vs /activate on an inactive session
+  const sA = await (
+    await callWorker(env, executionCtx, '/api/draw/admin/sessions', {
+      method: 'POST',
+      cookie,
+      body: { name: 'Yarış A', activate: false },
+    })
+  ).json();
+
+  // Inject DELETE right before /activate runs DB.batch to force the exact mid-flight race window!
+  const origBatch = db.batch.bind(db);
+  let forcedRaceA = false;
+  db.batch = async (statements) => {
+    const isActivate = statements.some((s) => /SET is_active = 1/i.test(s._sql));
+    if (isActivate && !forcedRaceA) {
+      forcedRaceA = true;
+      db._rawSqlite
+        .prepare("UPDATE draw_sessions SET deleted_at = datetime('now') WHERE id = ? AND is_active = 0")
+        .run(sA.session_id);
+    }
+    return origBatch(statements);
+  };
+
+  const actAfterMidFlightDelete = await callWorker(
+    env,
+    executionCtx,
+    `/api/draw/admin/sessions/${sA.session_id}/activate`,
+    { method: 'POST', cookie }
+  );
+  assert.equal(forcedRaceA, true);
+  assert.equal(actAfterMidFlightDelete.status, 404, 'Mid-flight deleted session must return 404 on /activate');
+
+  // Case B: Concurrent DELETE vs /new-round on an inactive completed session
+  db.batch = origBatch;
+  const sB = await (
+    await callWorker(env, executionCtx, '/api/draw/admin/sessions', {
+      method: 'POST',
+      cookie,
+      body: { name: 'Yarış B', activate: true },
+    })
+  ).json();
+  await callWorker(env, executionCtx, '/api/draw/entries', {
+    method: 'POST',
+    headers: { 'CF-Connecting-IP': '10.92.0.1', 'User-Agent': 'RaceB' },
+    body: { ticket_number: '00711', participant_name: 'Yarış Katılımcı' },
+  });
+  await callWorker(env, executionCtx, `/api/draw/admin/sessions/${sB.session_id}/draw`, {
+    method: 'POST',
+    cookie,
+    body: { draw_type: 'real' },
+  });
+  await callWorker(env, executionCtx, '/api/draw/admin/sessions/deactivate', { method: 'POST', cookie });
+
+  let forcedRaceB = false;
+  db.batch = async (statements) => {
+    const isNewRound = statements.some((s) => /new_round_started/i.test(s._sql));
+    if (isNewRound && !forcedRaceB) {
+      forcedRaceB = true;
+      db._rawSqlite
+        .prepare("UPDATE draw_sessions SET deleted_at = datetime('now') WHERE id = ? AND is_active = 0")
+        .run(sB.session_id);
+    }
+    return origBatch(statements);
+  };
+
+  const newRoundAfterDelete = await callWorker(
+    env,
+    executionCtx,
+    `/api/draw/admin/sessions/${sB.session_id}/new-round`,
+    { method: 'POST', cookie, body: { reason: 'Yarış testi' } }
+  );
+  assert.equal(forcedRaceB, true);
+  assert.equal(newRoundAfterDelete.status, 404, 'Mid-flight deleted session must return 404 on /new-round');
+
+  // Case C: Concurrent DELETE vs /reset on an inactive completed session
+  db.batch = origBatch;
+  const sC = await (
+    await callWorker(env, executionCtx, '/api/draw/admin/sessions', {
+      method: 'POST',
+      cookie,
+      body: { name: 'Yarış C', activate: true },
+    })
+  ).json();
+  await callWorker(env, executionCtx, '/api/draw/entries', {
+    method: 'POST',
+    headers: { 'CF-Connecting-IP': '10.92.0.2', 'User-Agent': 'RaceC' },
+    body: { ticket_number: '00712', participant_name: 'Yarış Katılımcı İki' },
+  });
+  await callWorker(env, executionCtx, `/api/draw/admin/sessions/${sC.session_id}/draw`, {
+    method: 'POST',
+    cookie,
+    body: { draw_type: 'real' },
+  });
+  await callWorker(env, executionCtx, '/api/draw/admin/sessions/deactivate', { method: 'POST', cookie });
+
+  let forcedRaceC = false;
+  db.batch = async (statements) => {
+    const isReset = statements.some((s) => /draw_reset_and_new_round/i.test(s._sql));
+    if (isReset && !forcedRaceC) {
+      forcedRaceC = true;
+      db._rawSqlite
+        .prepare("UPDATE draw_sessions SET deleted_at = datetime('now') WHERE id = ? AND is_active = 0")
+        .run(sC.session_id);
+    }
+    return origBatch(statements);
+  };
+
+  const resetAfterDelete = await callWorker(
+    env,
+    executionCtx,
+    `/api/draw/admin/sessions/${sC.session_id}/reset`,
+    { method: 'POST', cookie, body: { reason: 'Yarış reset testi' } }
+  );
+  assert.equal(forcedRaceC, true);
+  assert.equal(resetAfterDelete.status, 404, 'Mid-flight deleted session must return 404 on /reset');
+
+  // CRITICAL: Concurrent /reset on a deleted session must NOT mutate historical draw_results or draw_rounds!
+  const sCResult = db._rawSqlite
+    .prepare('SELECT draw_status, canceled_at, cancel_reason FROM draw_results WHERE session_id = ?')
+    .get(sC.session_id);
+  assert.equal(sCResult.draw_status, 'completed', 'draw_results.draw_status must remain completed');
+  assert.equal(sCResult.canceled_at, null, 'draw_results.canceled_at must remain null');
+  assert.equal(sCResult.cancel_reason, null, 'draw_results.cancel_reason must remain null');
+
+  const sCRounds = db._rawSqlite
+    .prepare('SELECT status FROM draw_rounds WHERE session_id = ?')
+    .all(sC.session_id);
+  assert.equal(sCRounds.length, 1, 'No new round may be inserted for a deleted session');
+  assert.equal(sCRounds[0].status, 'completed', 'Existing round status must remain completed (not canceled)');
+
+  // GLOBAL DB INVARIANT: ZERO soft-deleted sessions may EVER have is_active = 1
+  const ghostActive = db._rawSqlite
+    .prepare('SELECT COUNT(*) AS cnt FROM draw_sessions WHERE deleted_at IS NOT NULL AND is_active = 1')
+    .get();
+  assert.equal(ghostActive.cnt, 0, 'Soft-deleted sessions must NEVER become active');
+});
+
+test('Revision: Developer PIN endpoint validates inputs (400), verifies Worker secret, resets failure count on success, and rate-limits brute force', async () => {
+  const { env, executionCtx } = createFullSastekTestEnv();
+  const cookie = await setupAndLoginAdmin(env, executionCtx);
+
+  // 1. Cross-origin Origin: cekilis.sastek.org -> 403
+  const crossRes = await callWorker(env, executionCtx, '/api/draw/admin/verify-dev-pin', {
+    method: 'POST',
+    cookie,
+    headers: { Origin: 'https://cekilis.sastek.org', 'CF-Connecting-IP': '10.95.0.1' },
+    body: { pin: '4829' },
+  });
+  assert.equal(crossRes.status, 403);
+
+  // 2. Missing DEVELOPER_PIN secret fails closed with 503
+  const noSecretEnv = { ...env, DEVELOPER_PIN: '' };
+  const noSecretRes = await callWorker(noSecretEnv, executionCtx, '/api/draw/admin/verify-dev-pin', {
+    method: 'POST',
+    cookie,
+    headers: { 'CF-Connecting-IP': '10.95.0.2' },
+    body: { pin: '4829' },
+  });
+  assert.equal(noSecretRes.status, 503);
+
+  // 3. Empty, non-string, overly long, or malformed JSON body -> 400
+  for (const badBody of [{ pin: '' }, { pin: '   ' }, { pin: 4829 }, { pin: '1'.repeat(33) }, 'not-json']) {
+    const badRes = await callWorker(env, executionCtx, '/api/draw/admin/verify-dev-pin', {
+      method: 'POST',
+      cookie,
+      headers: { 'CF-Connecting-IP': '10.95.0.4' },
+      body: badBody,
+    });
+    assert.equal(badRes.status, 400);
+  }
+
+  // 4. 2 wrong attempts followed by valid PIN -> succeeds (200) and resets failure counter
+  for (let i = 0; i < 2; i++) {
+    const w = await callWorker(env, executionCtx, '/api/draw/admin/verify-dev-pin', {
+      method: 'POST',
+      cookie,
+      headers: { 'CF-Connecting-IP': '10.95.0.3' },
+      body: { pin: '9999' },
+    });
+    assert.equal(w.status, 401);
+  }
+  const okRes = await callWorker(env, executionCtx, '/api/draw/admin/verify-dev-pin', {
+    method: 'POST',
+    cookie,
+    headers: { 'CF-Connecting-IP': '10.95.0.3' },
+    body: { pin: '4829' },
+  });
+  assert.equal(okRes.status, 200);
+  assert.equal((await okRes.json()).ok, true);
+
+  // 5. 5 consecutive wrong PIN attempts -> 401, 6th attempt -> 429 PIN_RATE_LIMITED
+  for (let i = 0; i < 5; i++) {
+    const wrong = await callWorker(env, executionCtx, '/api/draw/admin/verify-dev-pin', {
+      method: 'POST',
+      cookie,
+      headers: { 'CF-Connecting-IP': '10.95.0.99' },
+      body: { pin: '0000' },
+    });
+    assert.equal(wrong.status, 401);
+  }
+  const locked = await callWorker(env, executionCtx, '/api/draw/admin/verify-dev-pin', {
+    method: 'POST',
+    cookie,
+    headers: { 'CF-Connecting-IP': '10.95.0.99' },
+    body: { pin: '4829' },
+  });
+  assert.equal(locked.status, 429);
+  assert.equal((await locked.json()).code, 'PIN_RATE_LIMITED');
 });

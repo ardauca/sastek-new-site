@@ -3,6 +3,7 @@ export interface Env {
   DB: D1Database;
   MEDIA: R2Bucket;
   JWT_SECRET: string;
+  DEVELOPER_PIN?: string;
 }
 
 // D1 row types
@@ -150,6 +151,7 @@ export interface DrawSession {
   name: string;
   is_active: number;
   created_by_admin_id: number | null;
+  deleted_at?: string | null;
   created_at: string;
   updated_at: string;
 }

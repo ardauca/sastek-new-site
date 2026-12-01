@@ -1,4 +1,4 @@
-import { drawAdminStyles, drawAdminHtml, drawAdminModals, drawStageOverlayHtml, drawAdminScript } from './draw-module';
+import { drawAdminStyles, drawAdminModals, drawStageOverlayHtml, drawAdminScript } from './draw-module';
 import { presentationModeStyles, presentationModeHtml, presentationModeScript } from './presentation-mode';
 
 export const dashboardPage = `<!DOCTYPE html>
@@ -471,7 +471,6 @@ ${presentationModeHtml}
       <a href="#" data-page="socials">🌐 Sosyal Medya</a>
       <a href="#" data-page="gallery">🖼️ Galeri</a>
       <a href="#" data-page="qr">📱 QR Kodlar</a>
-      <a href="#" data-page="draw">🎯 Çekiliş Yönetimi</a>
       <p class="section-label">SİSTEM & TEKNİK</p>
       <a href="#" data-page="developer">⚙️ Geliştirici Ayarları</a>
     </nav>
@@ -805,8 +804,6 @@ ${presentationModeHtml}
         </div>
       </div>
     </div>
-
-    ${drawAdminHtml}
 
     <!-- Developer Settings -->
     <div class="page" id="page-developer">
@@ -1238,10 +1235,9 @@ ${presentationModeHtml}
     </div>
   </div>
 </div>
-
-${drawAdminModals}
 </template>
 
+${drawAdminModals}
 ${drawStageOverlayHtml}
 
 <div id="toast"></div>
@@ -1272,7 +1268,6 @@ function initDeveloperWorkspaceBindings() {
       if (page === 'socials') loadSocials();
       if (page === 'gallery') loadGallery();
       if (page === 'qr') loadQrs();
-      if (page === 'draw') loadDrawModule();
       if (page === 'developer') loadSiteSettings();
     });
   });
@@ -2596,14 +2591,13 @@ async function downloadQrSvg() {
 ${drawAdminScript}
 ${presentationModeScript}
 
-// Init — Her açılışta ve yenilemede varsayılan olarak Sunum Modunda başlar
+// Init — Her açılışta ve yenilemede varsayılan olarak Sunum Modunda (Çekiliş Yönetimi) başlar
 checkAuth().then(async (authenticated) => {
   if (!authenticated) return;
   const hasStageHash = Boolean(window.location.hash && window.location.hash.startsWith('#draw-stage='));
   await switchToPresentationMode({ skipLoad: hasStageHash });
   if (hasStageHash) {
     await restoreDrawStageFromUrlHash();
-    startPresentationPolling();
   }
 });
 </script>

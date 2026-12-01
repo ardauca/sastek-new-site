@@ -38,7 +38,7 @@ drawRoutes.get('/active', async (c) => {
   setNoStoreHeaders(c);
 
   const activeSession = await c.env.DB.prepare(
-    'SELECT id, name FROM draw_sessions WHERE is_active = 1 LIMIT 1'
+    'SELECT id, name FROM draw_sessions WHERE is_active = 1 AND deleted_at IS NULL LIMIT 1'
   ).first<{ id: number; name: string }>();
 
   if (!activeSession) {
@@ -151,7 +151,7 @@ drawRoutes.post('/entries', async (c) => {
       r.round_number AS round_number
     FROM draw_sessions s
     LEFT JOIN draw_rounds r ON r.session_id = s.id AND r.status = 'open'
-    WHERE s.is_active = 1
+    WHERE s.is_active = 1 AND s.deleted_at IS NULL
     LIMIT 1
   `).first<{
     session_id: number;
@@ -228,6 +228,7 @@ drawRoutes.post('/entries', async (c) => {
       INNER JOIN draw_rounds r ON r.session_id = s.id
       WHERE s.id = ?
         AND s.is_active = 1
+        AND s.deleted_at IS NULL
         AND r.id = ?
         AND r.status = 'open'
     `)
@@ -292,6 +293,84 @@ drawRoutes.use('/admin/*', async (c, next) => {
 drawRoutes.use('/admin', requireAuth());
 drawRoutes.use('/admin/*', requireAuth());
 
+// Brute-force sliding window limiter for Developer Mode PIN verification (max 5 failed attempts / 60s)
+const devPinFailureBuckets = new Map<string, number[]>();
+
+function constantTimeEqualHex(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+// POST /api/draw/admin/verify-dev-pin — Backend-verified Developer Mode PIN (Worker Secret DEVELOPER_PIN)
+drawRoutes.post('/admin/verify-dev-pin', async (c) => {
+  setNoStoreHeaders(c);
+
+  const expectedPin = (c.env.DEVELOPER_PIN || '').trim();
+  if (!expectedPin) {
+    return c.json(
+      {
+        error: 'Geliştirici PIN kodu sunucuda tanımlı değil.',
+        code: 'PIN_NOT_CONFIGURED',
+      },
+      503
+    );
+  }
+
+  const actor = await getAdminActor(c);
+  const rawIp =
+    c.req.header('CF-Connecting-IP') ||
+    c.req.header('X-Forwarded-For')?.split(',')[0]?.trim() ||
+    'local';
+  const salt = (c.env.JWT_SECRET || 'sastek-dev-pin').slice(0, 16);
+  const bucketKey = await sha256Hex(`devpin-rl:${salt}:${actor.id ?? 0}:${rawIp}`);
+
+  if (devPinFailureBuckets.size > 1000) devPinFailureBuckets.clear();
+  const now = Date.now();
+  const cutoff = now - 60_000;
+  const recentFailures = (devPinFailureBuckets.get(bucketKey) || []).filter((t) => t > cutoff);
+
+  if (recentFailures.length >= 5) {
+    devPinFailureBuckets.set(bucketKey, recentFailures);
+    return c.json(
+      {
+        error: 'Çok fazla hatalı PIN denemesi yapıldı. Lütfen 1 dakika bekleyip tekrar deneyin.',
+        code: 'PIN_RATE_LIMITED',
+      },
+      429
+    );
+  }
+
+  let body: { pin?: unknown };
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: 'Geçersiz istek formatı.' }, 400);
+  }
+
+  const submittedPin = typeof body.pin === 'string' ? body.pin.trim() : '';
+  if (!submittedPin || submittedPin.length > 32) {
+    return c.json({ error: 'PIN kodu giriniz.', code: 'PIN_REQUIRED' }, 400);
+  }
+
+  const [submittedHash, expectedHash] = await Promise.all([
+    sha256Hex(`devpin:${salt}:${submittedPin}`),
+    sha256Hex(`devpin:${salt}:${expectedPin}`),
+  ]);
+
+  if (!constantTimeEqualHex(submittedHash, expectedHash)) {
+    recentFailures.push(now);
+    devPinFailureBuckets.set(bucketKey, recentFailures);
+    return c.json({ error: 'PIN hatalı.', code: 'INVALID_PIN' }, 401);
+  }
+
+  devPinFailureBuckets.delete(bucketKey);
+  return c.json({ ok: true });
+});
+
 // GET /api/draw/admin/presentation — Strictly anonymous, projection-safe stage summary (NO personal names ever selected)
 drawRoutes.get('/admin/presentation', async (c) => {
   setNoStoreHeaders(c);
@@ -322,6 +401,7 @@ drawRoutes.get('/admin/presentation', async (c) => {
     LEFT JOIN draw_results dr
       ON dr.participation_round_id = lr.id
       AND dr.draw_type = 'real'
+    WHERE s.deleted_at IS NULL
     ORDER BY s.id ASC
   `).all<{
     id: number;
@@ -375,6 +455,7 @@ drawRoutes.get('/admin/sessions', async (c) => {
         ORDER BY r2.round_number DESC
         LIMIT 1
       )
+    WHERE s.deleted_at IS NULL
     ORDER BY s.id ASC
   `).all();
 
@@ -396,7 +477,7 @@ drawRoutes.post('/admin/sessions', async (c) => {
   }
 
   const duplicate = await c.env.DB.prepare(
-    'SELECT id FROM draw_sessions WHERE LOWER(name) = LOWER(?) LIMIT 1'
+    'SELECT id FROM draw_sessions WHERE LOWER(name) = LOWER(?) AND deleted_at IS NULL LIMIT 1'
   )
     .bind(name)
     .first<{ id: number }>();
@@ -415,7 +496,7 @@ drawRoutes.post('/admin/sessions', async (c) => {
         UPDATE draw_sessions
         SET is_active = 0, updated_at = datetime('now')
         WHERE is_active = 1
-          AND NOT EXISTS (SELECT 1 FROM draw_sessions WHERE LOWER(name) = LOWER(?))
+          AND NOT EXISTS (SELECT 1 FROM draw_sessions WHERE LOWER(name) = LOWER(?) AND deleted_at IS NULL)
       `).bind(name)
     );
   }
@@ -424,7 +505,7 @@ drawRoutes.post('/admin/sessions', async (c) => {
     c.env.DB.prepare(`
       INSERT INTO draw_sessions (name, is_active, created_by_admin_id)
       SELECT ?, ?, ?
-      WHERE NOT EXISTS (SELECT 1 FROM draw_sessions WHERE LOWER(name) = LOWER(?))
+      WHERE NOT EXISTS (SELECT 1 FROM draw_sessions WHERE LOWER(name) = LOWER(?) AND deleted_at IS NULL)
     `).bind(name, shouldActivate ? 1 : 0, actor.id, name)
   );
 
@@ -435,7 +516,7 @@ drawRoutes.post('/admin/sessions', async (c) => {
       INSERT INTO draw_rounds (session_id, round_number, status)
       SELECT s.id, 1, 'open'
       FROM draw_sessions s
-      WHERE LOWER(s.name) = LOWER(?)
+      WHERE LOWER(s.name) = LOWER(?) AND s.deleted_at IS NULL
         AND NOT EXISTS (SELECT 1 FROM draw_rounds r WHERE r.session_id = s.id)
     `).bind(name)
   );
@@ -446,7 +527,7 @@ drawRoutes.post('/admin/sessions', async (c) => {
       SELECT s.id, r.id, ?, ?, ?, ?
       FROM draw_sessions s
       INNER JOIN draw_rounds r ON r.session_id = s.id AND r.round_number = 1
-      WHERE LOWER(s.name) = LOWER(?)
+      WHERE LOWER(s.name) = LOWER(?) AND s.deleted_at IS NULL
         AND NOT EXISTS (
           SELECT 1 FROM draw_audit_logs al
           WHERE al.session_id = s.id AND al.action IN ('session_created', 'session_created_and_activated')
@@ -469,7 +550,7 @@ drawRoutes.post('/admin/sessions', async (c) => {
     SELECT s.id AS session_id, r.id AS round_id, s.is_active
     FROM draw_sessions s
     INNER JOIN draw_rounds r ON r.session_id = s.id AND r.round_number = 1
-    WHERE LOWER(s.name) = LOWER(?)
+    WHERE LOWER(s.name) = LOWER(?) AND s.deleted_at IS NULL
     LIMIT 1
   `)
     .bind(name)
@@ -484,6 +565,88 @@ drawRoutes.post('/admin/sessions', async (c) => {
     },
     201
   );
+});
+
+// DELETE /api/draw/admin/sessions/:id — Soft-remove an INACTIVE session while preserving all historical draw & audit records
+drawRoutes.delete('/admin/sessions/:id', async (c) => {
+  setNoStoreHeaders(c);
+
+  const sessionId = Number(c.req.param('id'));
+  if (!Number.isInteger(sessionId) || sessionId <= 0) {
+    return c.json({ error: 'Geçersiz oturum ID.' }, 400);
+  }
+
+  const session = await c.env.DB.prepare(
+    'SELECT * FROM draw_sessions WHERE id = ? AND deleted_at IS NULL'
+  )
+    .bind(sessionId)
+    .first<DrawSession>();
+
+  if (!session) {
+    return c.json({ error: 'Oturum bulunamadı veya zaten kaldırılmış.' }, 404);
+  }
+
+  if (session.is_active === 1) {
+    return c.json(
+      {
+        error: 'Aktif oturum kaldırılamaz. Önce aktif oturumu pasife alın veya başka bir oturuma geçin.',
+        code: 'ACTIVE_SESSION_CANNOT_BE_DELETED',
+      },
+      409
+    );
+  }
+
+  const actor = await getAdminActor(c);
+
+  // Atomic DB-guarded soft-delete:
+  // 1. Succeeds ONLY if session is still inactive (is_active = 0) and not already deleted (deleted_at IS NULL)
+  // 2. Writes at most ONE 'session_removed' audit row only if the session is now soft-deleted and has no prior removal log
+  const delBatchRes = await c.env.DB.batch([
+    c.env.DB.prepare(`
+      UPDATE draw_sessions
+      SET deleted_at = datetime('now'), updated_at = datetime('now')
+      WHERE id = ? AND is_active = 0 AND deleted_at IS NULL
+    `).bind(sessionId),
+    c.env.DB.prepare(`
+      INSERT INTO draw_audit_logs (session_id, action, details_json, admin_id, admin_username)
+      SELECT s.id, 'session_removed', ?, ?, ?
+      FROM draw_sessions s
+      WHERE s.id = ?
+        AND s.deleted_at IS NOT NULL
+        AND s.is_active = 0
+        AND NOT EXISTS (
+          SELECT 1 FROM draw_audit_logs al
+          WHERE al.session_id = s.id AND al.action = 'session_removed'
+        )
+    `).bind(
+      JSON.stringify({ session_name: session.name }),
+      actor.id,
+      actor.username,
+      sessionId
+    ),
+  ]);
+
+  if (!delBatchRes[0]?.meta?.changes) {
+    const current = await c.env.DB.prepare('SELECT is_active, deleted_at FROM draw_sessions WHERE id = ?')
+      .bind(sessionId)
+      .first<{ is_active: number; deleted_at: string | null }>();
+
+    if (current && !current.deleted_at && current.is_active === 1) {
+      return c.json(
+        {
+          error: 'Aktif oturum kaldırılamaz. Önce aktif oturumu pasife alın veya başka bir oturuma geçin.',
+          code: 'ACTIVE_SESSION_CANNOT_BE_DELETED',
+        },
+        409
+      );
+    }
+    return c.json({ error: 'Oturum bulunamadı veya zaten kaldırılmış.' }, 404);
+  }
+
+  return c.json({
+    ok: true,
+    removed_session_id: sessionId,
+  });
 });
 
 // POST /api/draw/admin/sessions/deactivate — Deactivate whichever session is active
@@ -516,7 +679,7 @@ drawRoutes.post('/admin/sessions/:id/activate', async (c) => {
     return c.json({ error: 'Geçersiz oturum ID.' }, 400);
   }
 
-  const session = await c.env.DB.prepare('SELECT * FROM draw_sessions WHERE id = ?')
+  const session = await c.env.DB.prepare('SELECT * FROM draw_sessions WHERE id = ? AND deleted_at IS NULL')
     .bind(sessionId)
     .first<DrawSession>();
 
@@ -535,28 +698,37 @@ drawRoutes.post('/admin/sessions/:id/activate', async (c) => {
     .first<DrawRound>();
 
   const statements: D1PreparedStatement[] = [
-    c.env.DB.prepare(
-      "UPDATE draw_sessions SET is_active = 0, updated_at = datetime('now') WHERE is_active = 1 AND id != ?"
-    ).bind(sessionId),
-    c.env.DB.prepare(
-      "UPDATE draw_sessions SET is_active = 1, updated_at = datetime('now') WHERE id = ?"
-    ).bind(sessionId),
+    c.env.DB.prepare(`
+      UPDATE draw_sessions
+      SET is_active = 0, updated_at = datetime('now')
+      WHERE is_active = 1
+        AND id != ?
+        AND EXISTS (SELECT 1 FROM draw_sessions target WHERE target.id = ? AND target.deleted_at IS NULL)
+    `).bind(sessionId, sessionId),
+    c.env.DB.prepare(`
+      UPDATE draw_sessions
+      SET is_active = 1, updated_at = datetime('now')
+      WHERE id = ? AND deleted_at IS NULL
+    `).bind(sessionId),
   ];
 
   if (!latestRound) {
     statements.push(
-      c.env.DB.prepare(
-        "INSERT INTO draw_rounds (session_id, round_number, status) VALUES (?, 1, 'open')"
-      ).bind(sessionId)
+      c.env.DB.prepare(`
+        INSERT INTO draw_rounds (session_id, round_number, status)
+        SELECT ?, 1, 'open'
+        WHERE EXISTS (SELECT 1 FROM draw_sessions s WHERE s.id = ? AND s.deleted_at IS NULL)
+      `).bind(sessionId, sessionId)
     );
   }
 
   statements.push(
     c.env.DB.prepare(`
       INSERT INTO draw_audit_logs (session_id, participation_round_id, action, details_json, admin_id, admin_username)
-      VALUES (?, ?, 'session_activated', ?, ?, ?)
+      SELECT s.id, ?, 'session_activated', ?, ?, ?
+      FROM draw_sessions s
+      WHERE s.id = ? AND s.deleted_at IS NULL AND s.is_active = 1
     `).bind(
-      sessionId,
       latestRound?.id ?? null,
       JSON.stringify({
         session_name: session.name,
@@ -564,11 +736,15 @@ drawRoutes.post('/admin/sessions/:id/activate', async (c) => {
         round_status: latestRound?.status ?? 'open',
       }),
       actor.id,
-      actor.username
+      actor.username,
+      sessionId
     )
   );
 
-  await c.env.DB.batch(statements);
+  const actBatchRes = await c.env.DB.batch(statements);
+  if (!actBatchRes[1]?.meta?.changes) {
+    return c.json({ error: 'Oturum bulunamadı veya kaldırılmış.' }, 404);
+  }
 
   return c.json({
     ok: true,
@@ -586,7 +762,7 @@ drawRoutes.get('/admin/sessions/:id', async (c) => {
     return c.json({ error: 'Geçersiz oturum ID.' }, 400);
   }
 
-  const session = await c.env.DB.prepare('SELECT * FROM draw_sessions WHERE id = ?')
+  const session = await c.env.DB.prepare('SELECT * FROM draw_sessions WHERE id = ? AND deleted_at IS NULL')
     .bind(sessionId)
     .first<DrawSession>();
 
@@ -713,7 +889,7 @@ drawRoutes.post('/admin/sessions/:id/draw', async (c) => {
     }
   }
 
-  const session = await c.env.DB.prepare('SELECT * FROM draw_sessions WHERE id = ?')
+  const session = await c.env.DB.prepare('SELECT * FROM draw_sessions WHERE id = ? AND deleted_at IS NULL')
     .bind(sessionId)
     .first<DrawSession>();
 
@@ -729,7 +905,7 @@ drawRoutes.post('/admin/sessions/:id/draw', async (c) => {
       const liveSession =
         attempt === 0
           ? session
-          : await c.env.DB.prepare('SELECT * FROM draw_sessions WHERE id = ?')
+          : await c.env.DB.prepare('SELECT * FROM draw_sessions WHERE id = ? AND deleted_at IS NULL')
               .bind(sessionId)
               .first<DrawSession>();
 
@@ -840,7 +1016,7 @@ drawRoutes.post('/admin/sessions/:id/draw', async (c) => {
             WHERE id = ?
               AND session_id = ?
               AND status = 'open'
-              AND EXISTS (SELECT 1 FROM draw_sessions s WHERE s.id = ? AND s.is_active = 1)
+              AND EXISTS (SELECT 1 FROM draw_sessions s WHERE s.id = ? AND s.is_active = 1 AND s.deleted_at IS NULL)
               AND (SELECT COUNT(*) FROM draw_entries e WHERE e.participation_round_id = ?) = ?
               AND COALESCE((SELECT MAX(e.id) FROM draw_entries e WHERE e.participation_round_id = ?), 0) = ?
               AND NOT EXISTS (SELECT 1 FROM draw_results dr WHERE dr.participation_round_id = ? AND dr.draw_type = 'real')
@@ -893,6 +1069,7 @@ drawRoutes.post('/admin/sessions/:id/draw', async (c) => {
                 AND r.session_id = ?
                 AND r.status = 'completed'
                 AND s.is_active = 1
+                AND s.deleted_at IS NULL
             )
             AND (SELECT COUNT(*) FROM draw_entries e WHERE e.participation_round_id = ?) = ?
             AND COALESCE((SELECT MAX(e.id) FROM draw_entries e WHERE e.participation_round_id = ?), 0) = ?
@@ -1312,7 +1489,7 @@ drawRoutes.post('/admin/sessions/:id/reset', async (c) => {
     );
   }
 
-  const session = await c.env.DB.prepare('SELECT * FROM draw_sessions WHERE id = ?')
+  const session = await c.env.DB.prepare('SELECT * FROM draw_sessions WHERE id = ? AND deleted_at IS NULL')
     .bind(sessionId)
     .first<DrawSession>();
 
@@ -1391,7 +1568,7 @@ drawRoutes.post('/admin/sessions/:id/reset', async (c) => {
 
   const statements: D1PreparedStatement[] = [];
 
-  // 1. Mark previous real draw result as canceled WITHOUT deleting or modifying winner info
+  // 1. Mark previous real draw result as canceled ONLY if session is not soft-deleted
   if (targetResult) {
     statements.push(
       c.env.DB.prepare(`
@@ -1402,19 +1579,24 @@ drawRoutes.post('/admin/sessions/:id/reset', async (c) => {
           cancel_reason = ?,
           canceled_by_admin_id = ?,
           canceled_by_admin_username = ?
-        WHERE id = ? AND session_id = ? AND draw_status = 'completed'
-      `).bind(reason, actor.id, actor.username, targetResult.id, sessionId)
+        WHERE id = ?
+          AND session_id = ?
+          AND draw_status = 'completed'
+          AND EXISTS (SELECT 1 FROM draw_sessions s WHERE s.id = ? AND s.deleted_at IS NULL)
+      `).bind(reason, actor.id, actor.username, targetResult.id, sessionId, sessionId)
     );
   }
 
-  // 2. Mark the canceled draw's round (and any currently open round) as 'canceled' so old pool is permanently retired
+  // 2. Mark the canceled draw's round (and any currently open round) as 'canceled' ONLY if session is not soft-deleted
   if (targetResult) {
     statements.push(
       c.env.DB.prepare(`
         UPDATE draw_rounds
         SET status = 'canceled', completed_at = COALESCE(completed_at, datetime('now'))
-        WHERE id = ? AND session_id = ?
-      `).bind(targetResult.participation_round_id, sessionId)
+        WHERE id = ?
+          AND session_id = ?
+          AND EXISTS (SELECT 1 FROM draw_sessions s WHERE s.id = ? AND s.deleted_at IS NULL)
+      `).bind(targetResult.participation_round_id, sessionId, sessionId)
     );
   }
 
@@ -1422,39 +1604,50 @@ drawRoutes.post('/admin/sessions/:id/reset', async (c) => {
     c.env.DB.prepare(`
       UPDATE draw_rounds
       SET status = 'canceled', completed_at = COALESCE(completed_at, datetime('now'))
-      WHERE session_id = ? AND status = 'open'
-    `).bind(sessionId)
+      WHERE session_id = ?
+        AND status = 'open'
+        AND EXISTS (SELECT 1 FROM draw_sessions s WHERE s.id = ? AND s.deleted_at IS NULL)
+    `).bind(sessionId, sessionId)
   );
 
-  // 3. Create brand-new EMPTY participation round (ZERO entries copied!)
+  // 3. Create brand-new EMPTY participation round ONLY if session is not deleted
   statements.push(
     c.env.DB.prepare(`
       INSERT INTO draw_rounds (session_id, round_number, status)
-      VALUES (?, ?, 'open')
-    `).bind(sessionId, nextRoundNumber)
+      SELECT ?, ?, 'open'
+      WHERE EXISTS (SELECT 1 FROM draw_sessions target WHERE target.id = ? AND target.deleted_at IS NULL)
+    `).bind(sessionId, nextRoundNumber, sessionId)
   );
 
-  // 4. Re-activate this session (deactivating any other active session) so new QR registrations begin immediately
+  // 4. Re-activate this session ONLY if not deleted (deactivating any other active session only if target is alive)
   statements.push(
-    c.env.DB.prepare(
-      "UPDATE draw_sessions SET is_active = 0, updated_at = datetime('now') WHERE is_active = 1 AND id != ?"
-    ).bind(sessionId)
+    c.env.DB.prepare(`
+      UPDATE draw_sessions
+      SET is_active = 0, updated_at = datetime('now')
+      WHERE is_active = 1
+        AND id != ?
+        AND EXISTS (SELECT 1 FROM draw_sessions target WHERE target.id = ? AND target.deleted_at IS NULL)
+    `).bind(sessionId, sessionId)
   );
+  const activateIdx = statements.length;
   statements.push(
-    c.env.DB.prepare(
-      "UPDATE draw_sessions SET is_active = 1, updated_at = datetime('now') WHERE id = ?"
-    ).bind(sessionId)
+    c.env.DB.prepare(`
+      UPDATE draw_sessions
+      SET is_active = 1, updated_at = datetime('now')
+      WHERE id = ? AND deleted_at IS NULL
+    `).bind(sessionId)
   );
 
-  // 5. Append immutable audit log entry
+  // 5. Append immutable audit log entry ONLY if session is not deleted
   statements.push(
     c.env.DB.prepare(`
       INSERT INTO draw_audit_logs (
         session_id, participation_round_id, draw_result_id, action, reason, details_json, admin_id, admin_username
       )
-      VALUES (?, ?, ?, 'draw_reset_and_new_round', ?, ?, ?, ?)
+      SELECT s.id, ?, ?, 'draw_reset_and_new_round', ?, ?, ?, ?
+      FROM draw_sessions s
+      WHERE s.id = ? AND s.deleted_at IS NULL
     `).bind(
-      sessionId,
       targetResult?.participation_round_id ?? null,
       targetResult?.id ?? null,
       reason,
@@ -1464,12 +1657,14 @@ drawRoutes.post('/admin/sessions/:id/reset', async (c) => {
         new_round_number: nextRoundNumber,
       }),
       actor.id,
-      actor.username
+      actor.username,
+      sessionId
     )
   );
 
+  let resetBatchRes: D1Result[];
   try {
-    await c.env.DB.batch(statements);
+    resetBatchRes = await c.env.DB.batch(statements);
   } catch (err: any) {
     const msg = String(err?.message || err || '');
     if (msg.includes('UNIQUE') || msg.includes('unique')) {
@@ -1482,6 +1677,10 @@ drawRoutes.post('/admin/sessions/:id/reset', async (c) => {
       );
     }
     throw err;
+  }
+
+  if (!resetBatchRes[activateIdx]?.meta?.changes) {
+    return c.json({ error: 'Oturum bulunamadı veya kaldırılmış.' }, 404);
   }
 
   const newRound = await c.env.DB.prepare(
@@ -1514,7 +1713,7 @@ drawRoutes.post('/admin/sessions/:id/new-round', async (c) => {
     // Optional body
   }
 
-  const session = await c.env.DB.prepare('SELECT * FROM draw_sessions WHERE id = ?')
+  const session = await c.env.DB.prepare('SELECT * FROM draw_sessions WHERE id = ? AND deleted_at IS NULL')
     .bind(sessionId)
     .first<DrawSession>();
 
@@ -1549,29 +1748,39 @@ drawRoutes.post('/admin/sessions/:id/new-round', async (c) => {
 
   const nextRoundNumber = (maxRoundRow?.max_round ?? 0) + 1;
 
+  let newRoundBatchRes: D1Result[];
   try {
-    await c.env.DB.batch([
+    newRoundBatchRes = await c.env.DB.batch([
       c.env.DB.prepare(`
         INSERT INTO draw_rounds (session_id, round_number, status)
-        VALUES (?, ?, 'open')
-      `).bind(sessionId, nextRoundNumber),
-      c.env.DB.prepare(
-        "UPDATE draw_sessions SET is_active = 0, updated_at = datetime('now') WHERE is_active = 1 AND id != ?"
-      ).bind(sessionId),
-      c.env.DB.prepare(
-        "UPDATE draw_sessions SET is_active = 1, updated_at = datetime('now') WHERE id = ?"
-      ).bind(sessionId),
+        SELECT ?, ?, 'open'
+        WHERE EXISTS (SELECT 1 FROM draw_sessions target WHERE target.id = ? AND target.deleted_at IS NULL)
+      `).bind(sessionId, nextRoundNumber, sessionId),
+      c.env.DB.prepare(`
+        UPDATE draw_sessions
+        SET is_active = 0, updated_at = datetime('now')
+        WHERE is_active = 1
+          AND id != ?
+          AND EXISTS (SELECT 1 FROM draw_sessions target WHERE target.id = ? AND target.deleted_at IS NULL)
+      `).bind(sessionId, sessionId),
+      c.env.DB.prepare(`
+        UPDATE draw_sessions
+        SET is_active = 1, updated_at = datetime('now')
+        WHERE id = ? AND deleted_at IS NULL
+      `).bind(sessionId),
       c.env.DB.prepare(`
         INSERT INTO draw_audit_logs (
           session_id, action, reason, details_json, admin_id, admin_username
         )
-        VALUES (?, 'new_round_started', ?, ?, ?, ?)
+        SELECT s.id, 'new_round_started', ?, ?, ?, ?
+        FROM draw_sessions s
+        WHERE s.id = ? AND s.deleted_at IS NULL
       `).bind(
-        sessionId,
         note,
         JSON.stringify({ session_name: session.name, new_round_number: nextRoundNumber }),
         actor.id,
-        actor.username
+        actor.username,
+        sessionId
       ),
     ]);
   } catch (err: any) {
@@ -1586,6 +1795,10 @@ drawRoutes.post('/admin/sessions/:id/new-round', async (c) => {
       );
     }
     throw err;
+  }
+
+  if (!newRoundBatchRes[2]?.meta?.changes) {
+    return c.json({ error: 'Oturum bulunamadı veya kaldırılmış.' }, 404);
   }
 
   const newRound = await c.env.DB.prepare(

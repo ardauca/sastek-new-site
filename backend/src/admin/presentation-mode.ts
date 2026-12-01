@@ -1,20 +1,18 @@
-// SASTEK Admin Panel — Sunum Modu (Varsayılan) & Geliştirici Modu Geçiş Denetleyicisi
-// Sunum Modu yalnızca sahne için gerekli anonim bilgileri (/api/draw/admin/presentation) kullanır;
-// yönetim DOM'u mount edilmez ve kişisel veri API'leri çağrılmaz.
+// SASTEK Admin Panel — Sunum Modu (Varsayılan: Çekiliş Yönetimi & Çark) & PIN Korumalı Geliştirici Modu
+import { drawAdminHtml } from './draw-module';
 
 export const presentationModeStyles = `
-    /* ── Sunum Modu (Varsayılan Projeksiyon Arayüzü) ───────────────────────── */
+    /* ── Sunum Modu (Varsayılan: Çekiliş Yönetimi & Sahne Kabuğu) ──────────── */
     .presentation-workspace {
       min-height: 100vh;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
       background:
-        radial-gradient(circle at 50% 18%, rgba(0, 212, 255, 0.10), transparent 52%),
-        radial-gradient(circle at 82% 82%, rgba(255, 107, 26, 0.07), transparent 46%),
-        linear-gradient(180deg, #050b14 0%, #071526 55%, #050b14 100%);
+        radial-gradient(circle at 50% 10%, rgba(0, 212, 255, 0.08), transparent 48%),
+        linear-gradient(180deg, #060c18 0%, #0a1424 55%, #060c18 100%);
       color: var(--text);
-      padding: clamp(14px, 2.2vw, 28px);
+      padding: clamp(14px, 2vw, 24px) clamp(14px, 2.6vw, 32px);
     }
     .presentation-workspace[hidden] {
       display: none !important;
@@ -26,33 +24,28 @@ export const presentationModeStyles = `
       gap: 12px;
       flex-wrap: wrap;
       padding-bottom: 14px;
+      margin-bottom: 18px;
       border-bottom: 1px solid rgba(30, 45, 69, 0.7);
     }
     .presentation-brand {
       display: flex;
       align-items: center;
-      gap: 12px;
+      gap: 10px;
     }
     .presentation-brand-dot {
-      width: 10px;
-      height: 10px;
+      width: 9px;
+      height: 9px;
       border-radius: 50%;
       background: var(--signal);
-      box-shadow: 0 0 12px var(--signal);
+      box-shadow: 0 0 10px var(--signal);
       animation: pulse 2s infinite;
       flex-shrink: 0;
     }
     .presentation-brand h1 {
-      font-size: clamp(0.95rem, 1.8vw, 1.2rem);
+      font-size: clamp(0.95rem, 1.7vw, 1.12rem);
       font-weight: 700;
       letter-spacing: .09em;
       color: #ffffff;
-    }
-    .presentation-brand p {
-      font-size: .7rem;
-      color: var(--muted);
-      letter-spacing: .06em;
-      text-transform: uppercase;
     }
     .presentation-top-actions {
       display: flex;
@@ -60,155 +53,12 @@ export const presentationModeStyles = `
       gap: 8px;
       flex-wrap: wrap;
     }
-    .presentation-main {
+    .presentation-draw-container {
       flex: 1;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      gap: 18px;
-      padding: clamp(20px, 4vw, 42px) 0;
       width: 100%;
-      max-width: 820px;
+      max-width: 1240px;
       margin: 0 auto;
-    }
-    .presentation-stage-card {
-      width: 100%;
-      background: linear-gradient(145deg, rgba(17, 24, 39, 0.90), rgba(10, 22, 40, 0.94));
-      border: 1px solid rgba(0, 212, 255, 0.25);
-      border-radius: 18px;
-      padding: clamp(22px, 4vw, 42px);
-      text-align: center;
-      box-shadow: 0 24px 70px rgba(0, 0, 0, 0.45);
-    }
-    .presentation-status-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      padding: 6px 14px;
-      border-radius: 999px;
-      font-size: .74rem;
-      font-weight: 700;
-      letter-spacing: .08em;
-      text-transform: uppercase;
-      margin-bottom: 16px;
-    }
-    .presentation-status-pill.is-live {
-      background: rgba(52, 211, 153, 0.14);
-      color: var(--success);
-      border: 1px solid rgba(52, 211, 153, 0.35);
-    }
-    .presentation-status-pill.is-done {
-      background: rgba(0, 212, 255, 0.14);
-      color: var(--signal);
-      border: 1px solid rgba(0, 212, 255, 0.35);
-    }
-    .presentation-status-pill.is-idle {
-      background: rgba(148, 163, 184, 0.12);
-      color: #94a3b8;
-      border: 1px solid rgba(148, 163, 184, 0.28);
-    }
-    .presentation-session-title {
-      font-size: clamp(1.55rem, 3.8vw, 2.5rem);
-      font-weight: 800;
-      color: #ffffff;
-      letter-spacing: .02em;
-      line-height: 1.18;
-      margin-bottom: 6px;
-    }
-    .presentation-session-sub {
-      font-size: clamp(.82rem, 1.5vw, .95rem);
-      color: #94a3b8;
-      margin-bottom: 24px;
-    }
-    .presentation-metrics-row {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 14px;
-      margin-bottom: 26px;
-    }
-    .presentation-metric-box {
-      background: rgba(4, 10, 20, 0.55);
-      border: 1px solid rgba(30, 45, 69, 0.9);
-      border-radius: 12px;
-      padding: 16px 14px;
-    }
-    .presentation-metric-label {
-      font-size: .68rem;
-      font-weight: 700;
-      letter-spacing: .1em;
-      text-transform: uppercase;
-      color: var(--muted);
-      margin-bottom: 6px;
-    }
-    .presentation-metric-value {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: clamp(1.35rem, 3vw, 2.1rem);
-      font-weight: 800;
-      color: var(--signal);
-      letter-spacing: .04em;
-      word-break: break-word;
-    }
-    .presentation-metric-value.is-url {
-      font-size: clamp(.95rem, 2vw, 1.25rem);
-      color: #e2e8f0;
-      margin-top: 6px;
-    }
-    .presentation-winner-ticket-card {
-      background: rgba(4, 10, 20, 0.72);
-      border: 1px solid rgba(255, 107, 26, 0.55);
-      border-radius: 14px;
-      padding: 18px 16px;
-      margin-bottom: 24px;
-    }
-    .presentation-winner-ticket-num {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: clamp(2.1rem, 5vw, 3.4rem);
-      font-weight: 900;
-      color: #ffffff;
-      letter-spacing: .08em;
-      text-shadow: 0 0 24px rgba(255, 107, 26, 0.35);
-    }
-    .presentation-stage-actions {
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      gap: 12px;
-      flex-wrap: wrap;
-    }
-    .presentation-cta-btn {
-      padding: 12px 24px;
-      font-size: .92rem;
-      border-radius: 10px;
-    }
-    .presentation-sessions-strip {
-      width: 100%;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-    .presentation-session-chip {
-      padding: 7px 13px;
-      border-radius: 999px;
-      background: rgba(17, 24, 39, 0.75);
-      border: 1px solid var(--border);
-      color: #94a3b8;
-      font-size: .76rem;
-      font-weight: 600;
-      font-family: inherit;
-      cursor: pointer;
-      transition: all .15s;
-    }
-    .presentation-session-chip:hover {
-      border-color: rgba(0, 212, 255, 0.5);
-      color: #ffffff;
-    }
-    .presentation-session-chip.is-active {
-      background: rgba(0, 212, 255, 0.14);
-      border-color: var(--signal);
-      color: var(--signal);
+      min-width: 0;
     }
     .presentation-footer {
       display: flex;
@@ -216,6 +66,7 @@ export const presentationModeStyles = `
       align-items: center;
       gap: 12px;
       flex-wrap: wrap;
+      margin-top: 24px;
       padding-top: 14px;
       border-top: 1px solid rgba(30, 45, 69, 0.6);
       font-size: .72rem;
@@ -223,18 +74,18 @@ export const presentationModeStyles = `
     }
     .presentation-mode-trigger {
       background: rgba(255, 255, 255, 0.03);
-      border: 1px solid rgba(30, 45, 69, 0.8);
-      color: #64748b;
-      padding: 5px 11px;
+      border: 1px solid rgba(30, 45, 69, 0.85);
+      color: #94a3b8;
+      padding: 5px 12px;
       border-radius: 6px;
-      font-size: .7rem;
+      font-size: .72rem;
       font-family: inherit;
       cursor: pointer;
       transition: border-color .15s, color .15s;
     }
     .presentation-mode-trigger:hover {
-      border-color: rgba(0, 212, 255, 0.35);
-      color: #94a3b8;
+      border-color: rgba(0, 212, 255, 0.45);
+      color: #e2e8f0;
     }
 
     /* ── Geliştirici Modundan Sunum Moduna Dönüş Çubuğu ───────────────────── */
@@ -261,42 +112,14 @@ export const presentationModeStyles = `
       padding: 6px 10px;
       font-size: .72rem;
     }
-    .dev-gate-warning {
-      background: rgba(251, 191, 36, 0.09);
-      border: 1px solid rgba(251, 191, 36, 0.35);
-      border-radius: 8px;
-      padding: 12px 14px;
-      font-size: .78rem;
-      color: #fde68a;
-      line-height: 1.55;
-      margin-bottom: 14px;
-    }
-    .dev-gate-check {
-      display: flex;
-      align-items: flex-start;
-      gap: 9px;
-      font-size: .78rem;
-      color: var(--text);
-      line-height: 1.45;
-      cursor: pointer;
-      user-select: none;
-      padding: 10px 12px;
-      background: rgba(255, 255, 255, 0.03);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-    }
-    .dev-gate-check input {
-      margin-top: 2px;
-      flex-shrink: 0;
+    .dev-pin-error {
+      color: var(--error);
+      font-size: .76rem;
+      margin-top: 8px;
+      min-height: 1.1em;
     }
 
     @media (max-width: 640px) {
-      .presentation-metrics-row {
-        grid-template-columns: 1fr;
-      }
-      .presentation-stage-card {
-        padding: 20px 16px;
-      }
       .presentation-footer {
         justify-content: center;
         text-align: center;
@@ -314,15 +137,12 @@ export const presentationModeStyles = `
 `;
 
 export const presentationModeHtml = `
-<!-- Sunum Modu (Varsayılan — Yalnızca Anonim Sahne & Çekiliş Ekranı) -->
+<!-- Sunum Modu (Varsayılan — Çekiliş Yönetimi & Çark Ekranı) -->
 <section class="presentation-workspace" id="presentationWorkspace" aria-label="SASTEK Sunum Modu">
   <header class="presentation-topbar">
     <div class="presentation-brand">
       <span class="presentation-brand-dot" aria-hidden="true"></span>
-      <div>
-        <h1>SASTEK ETKİNLİK SAHNESİ</h1>
-        <p>Sunum Modu • Seyirciye Güvenli Görünüm</p>
-      </div>
+      <h1>SASTEK ÇEKİLİŞ</h1>
     </div>
     <div class="presentation-top-actions">
       <button type="button" class="btn btn-secondary btn-sm" onclick="togglePresentationFullscreen()">⛶ Tam Ekran</button>
@@ -330,14 +150,8 @@ export const presentationModeHtml = `
     </div>
   </header>
 
-  <div class="presentation-main">
-    <div class="presentation-stage-card" id="presentationStageCard">
-      <div class="presentation-status-pill is-idle">⏳ Yükleniyor</div>
-      <h2 class="presentation-session-title">SASTEK Çekiliş Sahnesi</h2>
-      <p class="presentation-session-sub">Aktif oturum durumu kontrol ediliyor…</p>
-    </div>
-
-    <div class="presentation-sessions-strip" id="presentationSessionsStrip" style="display:none;"></div>
+  <div class="presentation-draw-container">
+    ${drawAdminHtml}
   </div>
 
   <footer class="presentation-footer">
@@ -347,9 +161,9 @@ export const presentationModeHtml = `
       class="presentation-mode-trigger"
       id="btnOpenDevModeGate"
       onclick="openDeveloperModeGateModal()"
-      title="Geliştirici / Yönetim Moduna Kontrollü Geçiş (Ctrl+Shift+D)"
+      title="Geliştirici Moduna Geçiş (Ctrl+Shift+D)"
     >
-      🛡️ Sunum Modu
+      🔐 Geliştirici Modu
     </button>
   </footer>
 </section>
@@ -357,78 +171,43 @@ export const presentationModeHtml = `
 <!-- Geliştirici Modu Yerleşim Alanı (Sunum Modunda TAMAMEN BOŞ / UNMOUNTED) -->
 <div id="developerWorkspaceHost"></div>
 
-<!-- Sunum Modu: İsimsiz Çekiliş Başlatma Onayı -->
-<div class="modal-backdrop" id="presentationConfirmDrawModal">
-  <div class="modal" style="max-width:440px;">
-    <h3>🎯 Çekilişi Başlat</h3>
-    <p style="font-size:.82rem;color:var(--text);line-height:1.6;margin-bottom:14px;">
-      <b id="presConfirmSessionName" style="color:var(--signal);"></b> için çekilişi başlatmak üzeresiniz.
-    </p>
-    <div style="background:rgba(255,255,255,.03);border:1px solid var(--border);border-radius:8px;padding:12px 14px;margin-bottom:14px;font-size:.78rem;line-height:1.65;">
-      <div>• Katılım Dönemi: <b id="presConfirmRoundLabel">—</b></div>
-      <div>• Havuzdaki Bilet Sayısı: <b id="presConfirmCountLabel" style="color:var(--signal);">0</b></div>
-      <div style="color:var(--warn);margin-top:6px;">⚠️ Çekiliş başladığı anda bu dönem kapanır ve sunucu tarafında kalıcı kazanan belirlenerek çark ekranı açılır.</div>
-    </div>
-    <div class="modal-actions">
-      <button type="button" class="btn-ghost" onclick="closeModal('presentationConfirmDrawModal')">Vazgeç</button>
-      <button type="button" class="btn btn-primary" id="btnPresConfirmStartDraw" onclick="executePresentationRealDraw()">Onayla ve Çarkı Başlat</button>
-    </div>
-  </div>
-</div>
-
-<!-- Kontrollü Geliştirici Modu Geçiş Onay Modalı -->
+<!-- Geliştirici Modu PIN Doğrulama Modalı (Doğrudan PIN — Gereksiz Uyarı Yok) -->
 <div class="modal-backdrop" id="devModeGateModal">
-  <div class="modal" style="max-width:460px;">
-    <h3>⚙️ Geliştirici Moduna Geçiş</h3>
-    <div class="dev-gate-warning">
-      <b>⚠️ Projektör / Ekran Paylaşımı Uyarısı</b><br />
-      Geliştirici Modunda katılımcı ad-soyad listeleri, QR kod yönetimi, anlaşmalı noktalar ve sistem araçları ekranda görünür olur. Ekran şu anda seyirciye yansıtılıyorsa devam etmeyin.
-    </div>
-    <label class="dev-gate-check">
-      <input type="checkbox" id="devModeConfirmCheckbox" onchange="updateDevModeGateButton()" />
-      <span>Ekranın şu anda seyirciye veya projektöre yansıtılmadığını onaylıyorum.</span>
-    </label>
-    <p style="font-size:.72rem;color:var(--muted);margin-top:10px;">
-      Not: Sayfa yenilendiğinde veya yeni sekmede açıldığında panel güvenlik gereği yeniden <b>Sunum Modunda</b> başlar.
-    </p>
-    <div class="modal-actions">
-      <button type="button" class="btn-ghost" onclick="closeDeveloperModeGateModal()">Sunum Modunda Kal</button>
-      <button type="button" class="btn btn-primary" id="btnConfirmEnterDevMode" onclick="confirmEnterDeveloperMode()" disabled>Geliştirici Modunu Aç</button>
-    </div>
+  <div class="modal" style="max-width:360px;">
+    <h3 style="margin-bottom:14px;">🔐 Geliştirici Modu</h3>
+    <form id="devModePinForm" onsubmit="submitDeveloperPin(event)">
+      <div class="form-field" style="margin-bottom:6px;">
+        <label for="devModePinInput">Geliştirici PIN Kodu</label>
+        <input
+          type="password"
+          id="devModePinInput"
+          inputmode="numeric"
+          maxlength="32"
+          autocomplete="off"
+          placeholder="PIN giriniz"
+          required
+        />
+      </div>
+      <div class="dev-pin-error" id="devModePinError" role="alert"></div>
+      <div class="modal-actions" style="margin-top:14px;">
+        <button type="button" class="btn-ghost" onclick="closeDeveloperModeGateModal()">İptal</button>
+        <button type="submit" class="btn btn-primary" id="btnConfirmEnterDevMode">Giriş Yap</button>
+      </div>
+    </form>
   </div>
 </div>
 `;
 
 export const presentationModeScript = `
-// ── Sunum Modu & Geliştirici Modu Yaşam Döngüsü (Bellek İçi, Kalıcı Değil) ───
+// ── Sunum Modu (Çekiliş Yönetimi) & PIN Korumalı Geliştirici Modu ────────────
 let currentAdminMode = 'presentation'; // Her açılış ve yenilemede varsayılan: Sunum Modu
-let presentationState = { active_session: null, sessions: [] };
-let presentationPollTimer = null;
-let presentationDrawInFlight = false;
+let devPinRequestInFlight = false;
 
 function isDeveloperMode() {
   return currentAdminMode === 'developer';
 }
 
-function stopPresentationPolling() {
-  if (presentationPollTimer) {
-    clearInterval(presentationPollTimer);
-    presentationPollTimer = null;
-  }
-}
-
-function startPresentationPolling() {
-  stopPresentationPolling();
-  presentationPollTimer = setInterval(() => {
-    if (document.hidden || currentAdminMode !== 'presentation') return;
-    const stageOpen = document.getElementById('drawStageOverlay')?.classList.contains('open');
-    if (stageOpen) return;
-    loadPresentationState(true);
-  }, 4000);
-}
-
 async function performAdminLogout() {
-  stopPresentationPolling();
   if (typeof stopDrawPolling === 'function') stopDrawPolling();
   await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
   window.location.href = '/admin/';
@@ -446,242 +225,83 @@ function togglePresentationFullscreen() {
 function syncStageCloseButtonLabel() {
   const btn = document.getElementById('btnCloseStageOverlay');
   if (!btn) return;
-  btn.textContent = isDeveloperMode() ? '← Yönetim Ekranına Dön' : '← Sunum Ekranına Dön';
+  btn.textContent = '← Çekiliş Ekranına Dön';
 }
 
-async function loadPresentationState(silent = false) {
-  if (currentAdminMode !== 'presentation') return;
-  try {
-    const res = await fetch('/api/draw/admin/presentation', { credentials: 'include', cache: 'no-store' });
-    if (!res.ok) {
-      if (res.status === 401) window.location.href = '/admin/';
-      throw new Error('HTTP ' + res.status);
-    }
-    const data = await res.json();
-    presentationState = {
-      active_session: data.active_session || null,
-      sessions: Array.isArray(data.sessions) ? data.sessions : [],
-    };
-    renderPresentationStage();
-  } catch {
-    if (!silent) toast('Sahne durumu güncellenemedi', 'error');
-  }
-}
-
-function renderPresentationStage() {
-  const card = document.getElementById('presentationStageCard');
-  const strip = document.getElementById('presentationSessionsStrip');
-  if (!card || !strip) return;
-
-  const active = presentationState.active_session;
-  const sessions = presentationState.sessions || [];
-
-  if (!active) {
-    card.innerHTML = \`
-      <div class="presentation-status-pill is-idle">⏳ Bekleme Ekranı</div>
-      <h2 class="presentation-session-title">SASTEK Etkinlik Çekilişi</h2>
-      <p class="presentation-session-sub">Şu anda aktif bir çekiliş oturumu bulunmamaktadır.</p>
-      <div class="presentation-stage-actions">
-        <button type="button" class="btn btn-secondary presentation-cta-btn" onclick="loadPresentationState(false)">🔄 Durumu Yenile</button>
-      </div>
-    \`;
-  } else {
-    const roundNum = active.current_round_number || 1;
-    const roundStatus = active.current_round_status || 'open';
-    const entryCount = Number(active.current_entry_count || 0);
-    const hasCompletedDraw =
-      roundStatus === 'completed' &&
-      active.current_round_real_draw_id &&
-      active.current_round_draw_status !== 'canceled';
-
-    if (roundStatus === 'open') {
-      const canStart = entryCount > 0;
-      card.innerHTML = \`
-        <div class="presentation-status-pill is-live">● KATILIM AÇIK</div>
-        <h2 class="presentation-session-title">\${escapeHtml(active.name)}</h2>
-        <p class="presentation-session-sub">\${roundNum}. Katılım Dönemi • QR ile canlı katılım devam ediyor</p>
-        <div class="presentation-metrics-row">
-          <div class="presentation-metric-box">
-            <div class="presentation-metric-label">TOPLAM KATILIM</div>
-            <div class="presentation-metric-value">\${entryCount} <span style="font-size:.55em;font-weight:600;color:#94a3b8;">BİLET</span></div>
-          </div>
-          <div class="presentation-metric-box">
-            <div class="presentation-metric-label">KATILIM ADRESİ</div>
-            <div class="presentation-metric-value is-url">cekilis.sastek.org</div>
-          </div>
-        </div>
-        <div class="presentation-stage-actions">
-          <button
-            type="button"
-            class="btn btn-primary presentation-cta-btn"
-            \${!canStart ? 'disabled style="opacity:.45;cursor:not-allowed;"' : ''}
-            onclick="openPresentationStartDrawModal()"
-          >
-            🎯 Çekilişi Başlat
-          </button>
-          <button type="button" class="btn btn-secondary presentation-cta-btn" onclick="loadPresentationState(false)">🔄 Yenile</button>
-        </div>
-      \`;
-    } else if (hasCompletedDraw) {
-      card.innerHTML = \`
-        <div class="presentation-status-pill is-done">✓ ÇEKİLİŞ TAMAMLANDI</div>
-        <h2 class="presentation-session-title">\${escapeHtml(active.name)}</h2>
-        <p class="presentation-session-sub">\${roundNum}. Katılım Dönemi • Toplam \${entryCount} Bilet</p>
-        <div class="presentation-winner-ticket-card">
-          <div class="presentation-metric-label" style="color:var(--signal);">KAZANAN BİLET NUMARASI</div>
-          <div class="presentation-winner-ticket-num">\${escapeHtml(active.current_round_winning_ticket || '—')}</div>
-        </div>
-        <div class="presentation-stage-actions">
-          <button type="button" class="btn btn-primary presentation-cta-btn" onclick="openStageByResultId(\${Number(active.current_round_real_draw_id)}, true)">
-            🖥️ Tam Ekran Sonucu Göster
-          </button>
-        </div>
-      \`;
-    } else {
-      card.innerHTML = \`
-        <div class="presentation-status-pill is-idle">Dönem Kapalı</div>
-        <h2 class="presentation-session-title">\${escapeHtml(active.name)}</h2>
-        <p class="presentation-session-sub">\${roundNum}. Katılım Dönemi tamamlandı veya kapatıldı.</p>
-        <div class="presentation-stage-actions">
-          <button type="button" class="btn btn-secondary presentation-cta-btn" onclick="loadPresentationState(false)">🔄 Durumu Yenile</button>
-        </div>
-      \`;
-    }
-  }
-
-  if (sessions.length > 0) {
-    strip.style.display = 'flex';
-    strip.innerHTML = sessions.map(s => {
-      const isAct = Number(s.is_active) === 1;
-      return \`
-        <button
-          type="button"
-          class="presentation-session-chip \${isAct ? 'is-active' : ''}"
-          onclick="selectPresentationSession(\${Number(s.id)})"
-        >
-          \${isAct ? '● ' : ''}\${escapeHtml(s.name)}
-        </button>
-      \`;
-    }).join('');
-  } else {
-    strip.style.display = 'none';
-    strip.innerHTML = '';
-  }
-}
-
-async function selectPresentationSession(sessionId) {
-  if (currentAdminMode !== 'presentation') return;
-  const target = (presentationState.sessions || []).find(s => Number(s.id) === Number(sessionId));
-  if (!target || Number(target.is_active) === 1) return;
-  if (!confirm(\`"\${target.name}" aktif oturum olarak seçilsin mi?\`)) return;
-
-  try {
-    const r = await fetch(\`/api/draw/admin/sessions/\${Number(sessionId)}/activate\`, {
-      method: 'POST',
-      credentials: 'include',
-    });
-    if (!r.ok) {
-      const err = await r.json().catch(() => ({}));
-      toast(err.error || 'Oturum değiştirilemedi', 'error');
-      return;
-    }
-    toast(\`"\${target.name}" aktif edildi ✓\`);
-    await loadPresentationState(false);
-  } catch {
-    toast('Sunucu bağlantı hatası', 'error');
-  }
-}
-
-function openPresentationStartDrawModal() {
-  const active = presentationState.active_session;
-  if (!active || active.current_round_status !== 'open') return;
-  const count = Number(active.current_entry_count || 0);
-  if (count <= 0) {
-    toast('Katılımcı havuzu boşken çekiliş başlatılamaz', 'error');
-    return;
-  }
-  document.getElementById('presConfirmSessionName').textContent = active.name;
-  document.getElementById('presConfirmRoundLabel').textContent = (active.current_round_number || 1) + '. Katılım Dönemi';
-  document.getElementById('presConfirmCountLabel').textContent = count + ' geçerli bilet';
-  openModal('presentationConfirmDrawModal');
-}
-
-async function executePresentationRealDraw() {
-  const active = presentationState.active_session;
-  if (presentationDrawInFlight || !active || currentAdminMode !== 'presentation') return;
-  presentationDrawInFlight = true;
-  const btn = document.getElementById('btnPresConfirmStartDraw');
-  if (btn) { btn.disabled = true; btn.textContent = 'Çekiliş Başlatılıyor...'; }
-
-  try {
-    const r = await fetch(\`/api/draw/admin/sessions/\${Number(active.id)}/draw\`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ draw_type: 'real', round_id: active.current_round_id ?? null }),
-    });
-    const data = await r.json().catch(() => ({}));
-    closeModal('presentationConfirmDrawModal');
-
-    if (!r.ok) {
-      toast(data.error || 'Çekiliş başlatılamadı', 'error');
-      if (data.existing_result_id) {
-        await openStageByResultId(data.existing_result_id, true);
-      }
-      await loadPresentationState(true);
-      return;
-    }
-
-    await loadPresentationState(true);
-    if (data.stage) {
-      syncStageCloseButtonLabel();
-      launchDrawStageOverlay(data.stage, false);
-    }
-  } catch {
-    toast('Sunucu bağlantı hatası', 'error');
-  } finally {
-    presentationDrawInFlight = false;
-    if (btn) { btn.disabled = false; btn.textContent = 'Onayla ve Çarkı Başlat'; }
-  }
-}
-
-// ── Kontrollü Mod Geçiş Kapısı ───────────────────────────────────────────────
+// ── PIN Doğrulama Modalı ─────────────────────────────────────────────────────
 function openDeveloperModeGateModal() {
   if (currentAdminMode === 'developer') return;
-  const cb = document.getElementById('devModeConfirmCheckbox');
+  const input = document.getElementById('devModePinInput');
+  const errEl = document.getElementById('devModePinError');
   const btn = document.getElementById('btnConfirmEnterDevMode');
-  if (cb) cb.checked = false;
-  if (btn) btn.disabled = true;
+  if (input) input.value = '';
+  if (errEl) errEl.textContent = '';
+  if (btn) { btn.disabled = false; btn.textContent = 'Giriş Yap'; }
   openModal('devModeGateModal');
+  setTimeout(() => input?.focus(), 60);
 }
 
 function closeDeveloperModeGateModal() {
-  const cb = document.getElementById('devModeConfirmCheckbox');
-  const btn = document.getElementById('btnConfirmEnterDevMode');
-  if (cb) cb.checked = false;
-  if (btn) btn.disabled = true;
+  const input = document.getElementById('devModePinInput');
+  const errEl = document.getElementById('devModePinError');
+  if (input) input.value = '';
+  if (errEl) errEl.textContent = '';
   closeModal('devModeGateModal');
 }
 
-function updateDevModeGateButton() {
-  const cb = document.getElementById('devModeConfirmCheckbox');
-  const btn = document.getElementById('btnConfirmEnterDevMode');
-  if (btn) btn.disabled = !(cb && cb.checked);
-}
+async function submitDeveloperPin(e) {
+  if (e) e.preventDefault();
+  if (devPinRequestInFlight || currentAdminMode === 'developer') return;
 
-async function confirmEnterDeveloperMode() {
-  const cb = document.getElementById('devModeConfirmCheckbox');
-  if (!cb || !cb.checked) return;
-  closeDeveloperModeGateModal();
-  await switchToDeveloperMode();
+  const input = document.getElementById('devModePinInput');
+  const errEl = document.getElementById('devModePinError');
+  const btn = document.getElementById('btnConfirmEnterDevMode');
+  const pin = (input?.value || '').trim();
+
+  if (!pin) {
+    if (errEl) errEl.textContent = 'Lütfen PIN kodunu giriniz.';
+    input?.focus();
+    return;
+  }
+
+  devPinRequestInFlight = true;
+  if (errEl) errEl.textContent = '';
+  if (btn) { btn.disabled = true; btn.textContent = 'Doğrulanıyor...'; }
+
+  try {
+    const r = await fetch('/api/draw/admin/verify-dev-pin', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin }),
+    });
+    const data = await r.json().catch(() => ({}));
+
+    if (!r.ok || !data.ok) {
+      if (r.status === 401 && data.error === 'Unauthorized') {
+        window.location.href = '/admin/';
+        return;
+      }
+      if (errEl) errEl.textContent = data.error || 'PIN hatalı.';
+      if (input) { input.value = ''; input.focus(); }
+      return;
+    }
+
+    closeDeveloperModeGateModal();
+    await switchToDeveloperMode();
+  } catch {
+    if (errEl) errEl.textContent = 'Sunucu bağlantı hatası.';
+  } finally {
+    devPinRequestInFlight = false;
+    if (btn) { btn.disabled = false; btn.textContent = 'Giriş Yap'; }
+  }
 }
 
 async function switchToDeveloperMode() {
   if (currentAdminMode === 'developer') return;
 
-  stopPresentationPolling();
-  presentationState = { active_session: null, sessions: [] };
-  closeModal('presentationConfirmDrawModal');
+  if (typeof stopDrawPolling === 'function') stopDrawPolling();
+  closeDeveloperModeGateModal();
 
   const tpl = document.getElementById('developerWorkspaceTemplate');
   const host = document.getElementById('developerWorkspaceHost');
@@ -693,7 +313,6 @@ async function switchToDeveloperMode() {
   host.appendChild(tpl.content.cloneNode(true));
 
   currentAdminMode = 'developer';
-  syncStageCloseButtonLabel();
   initDeveloperWorkspaceBindings();
   await loadStats();
 }
@@ -702,29 +321,26 @@ async function switchToPresentationMode(options = {}) {
   const skipLoad = Boolean(options.skipLoad);
   currentAdminMode = 'presentation';
 
-  if (typeof stopDrawPolling === 'function') stopDrawPolling();
   if (typeof clearDeveloperClientCaches === 'function') clearDeveloperClientCaches();
-
   closeDeveloperModeGateModal();
-  closeModal('presentationConfirmDrawModal');
 
-  // Yönetim DOM'unu tamamen kaldır (CSS gizleme yerine DOM unmount)
+  // Geliştirici yönetim DOM'unu tamamen kaldır
   const host = document.getElementById('developerWorkspaceHost');
   if (host) host.innerHTML = '';
 
   const pres = document.getElementById('presentationWorkspace');
   if (pres) pres.hidden = false;
 
+  // İsimler her Sunum Modu girişinde varsayılan olarak maskeli başlar
+  if (typeof syncDrawNamesToggleButton === 'function') syncDrawNamesToggleButton();
   syncStageCloseButtonLabel();
 
-  if (!skipLoad) {
-    await loadPresentationState(false);
-    startPresentationPolling();
+  if (!skipLoad && typeof loadDrawModule === 'function') {
+    await loadDrawModule();
   }
 }
 
 document.addEventListener('keydown', (e) => {
-  // Ctrl+Shift+D (veya Cmd+Shift+D): Sunum Modundayken kontrollü geçiş onay modalını açar (onaysız geçiş yapmaz)
   if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'd') {
     const stageOpen = document.getElementById('drawStageOverlay')?.classList.contains('open');
     if (currentAdminMode === 'presentation' && !stageOpen) {
@@ -735,9 +351,6 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (document.getElementById('devModeGateModal')?.classList.contains('open')) {
       closeDeveloperModeGateModal();
-    }
-    if (document.getElementById('presentationConfirmDrawModal')?.classList.contains('open')) {
-      closeModal('presentationConfirmDrawModal');
     }
   }
 });
