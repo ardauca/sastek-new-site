@@ -225,9 +225,18 @@ test('Unit: Leading zeros normalize identically while preserving original string
   assert.equal(huge.original, '00009999999999999999999999991234');
   assert.equal(huge.normalized, '9999999999999999999999991234');
 
+  // Zero-only tickets normalize to '0'
+  const z1 = drawLib.normalizeTicketNumber('0000');
+  const z2 = drawLib.normalizeTicketNumber('0');
+  const z3 = drawLib.normalizeTicketNumber('000000');
+  assert.equal(z1.ok && z2.ok && z3.ok, true);
+  assert.equal(z1.original, '0000');
+  assert.equal(z1.normalized, '0');
+  assert.equal(z2.normalized, '0');
+  assert.equal(z3.normalized, '0');
+
   // Invalid tickets
   assert.equal(drawLib.normalizeTicketNumber('').ok, false);
-  assert.equal(drawLib.normalizeTicketNumber('0000').ok, false);
   assert.equal(drawLib.normalizeTicketNumber('12A4').ok, false);
   assert.equal(drawLib.normalizeTicketNumber('-124').ok, false);
   assert.equal(drawLib.normalizeTicketNumber('1'.repeat(33)).ok, false);
@@ -1299,13 +1308,13 @@ test('Presentation Mode API: Enforces auth/Origin and returns strictly anonymous
   }
 });
 
-test('Presentation Mode UI: Hosts Çekiliş Yönetimi directly, masks names by default, isolates general admin DOM, uses direct PIN modal, and has valid JS syntax', async () => {
+test('Presentation Mode UI: Defaults to Draw Home with session shortcuts, keeps Çekiliş Yönetimi hidden until toggled, removes ticket placeholder, simplifies secondary controls, and has valid JS syntax', async () => {
   const { env, executionCtx } = createFullSastekTestEnv();
   const res = await callWorker(env, executionCtx, '/admin/dashboard');
   assert.equal(res.status, 200);
   const html = await res.text();
 
-  // 1. Presentation workspace (with #page-draw), draw modals, PIN modal, and stage overlay exist outside <template>
+  // 1. Presentation workspace (Home default + hidden Manage view), draw modals, PIN modal, and stage overlay exist outside <template>
   const tplStart = html.indexOf('<template id="developerWorkspaceTemplate">');
   const tplEnd = html.indexOf('</template>', tplStart);
   assert.ok(tplStart > 0 && tplEnd > tplStart, 'developerWorkspaceTemplate must exist');
@@ -1314,8 +1323,20 @@ test('Presentation Mode UI: Hosts Çekiliş Yönetimi directly, masks names by d
   const insideTemplate = html.slice(tplStart, tplEnd);
 
   assert.ok(outsideTemplate.includes('id="presentationWorkspace"'));
+  assert.ok(outsideTemplate.includes('id="presentationHomeView"'));
+  assert.ok(outsideTemplate.includes('id="presentationStageCard"'));
+  assert.ok(outsideTemplate.includes('id="presentationSessionsStrip"'));
+  assert.ok(outsideTemplate.includes('id="presentationConfirmDrawModal"'));
+  assert.ok(outsideTemplate.includes('id="btnToggleDrawManage"'));
+  assert.ok(
+    outsideTemplate.includes('id="presentationManageView" hidden'),
+    'Çekiliş Yönetimi view must be hidden by default on login/reload'
+  );
   assert.ok(outsideTemplate.includes('id="page-draw"'));
   assert.ok(outsideTemplate.includes('id="btnToggleDrawNames"'));
+  assert.ok(outsideTemplate.includes('id="drawSecondaryActionsPanel"'));
+  assert.ok(outsideTemplate.includes('id="drawSessionHistoryPanel"'));
+  assert.ok(outsideTemplate.includes('id="drawAuditLogPanel"'));
   assert.ok(outsideTemplate.includes('id="developerWorkspaceHost"'));
   assert.ok(outsideTemplate.includes('id="devModeGateModal"'));
   assert.ok(outsideTemplate.includes('id="devModePinInput"'));
@@ -1344,7 +1365,7 @@ test('Presentation Mode UI: Hosts Çekiliş Yönetimi directly, masks names by d
     );
   }
 
-  // 3. Presentation mode never persists mode in Web Storage & names default to masked (drawShowNames = false)
+  // 3. Presentation mode never persists mode in Web Storage, defaults to home subview, and names default to masked
   const presSource = fs.readFileSync(
     path.join(BACKEND_ROOT, 'src', 'admin', 'presentation-mode.ts'),
     'utf8'
@@ -1355,7 +1376,18 @@ test('Presentation Mode UI: Hosts Çekiliş Yönetimi directly, masks names by d
   );
   assert.equal(/localStorage|sessionStorage/.test(presSource), false, 'Mode must never be persisted in Web Storage');
   assert.match(presSource, /let currentAdminMode = 'presentation'/);
+  assert.match(presSource, /let presentationSubView = 'home'/);
   assert.match(drawModSource, /let drawShowNames = false;/);
+
+  // 3b. Ticket input on cekilis.astro must NOT have an example placeholder (e.g. Örn: 00124)
+  const cekilisAstro = fs.readFileSync(
+    path.join(REPO_ROOT, 'src', 'pages', 'cekilis.astro'),
+    'utf8'
+  );
+  const ticketInputMatch = cekilisAstro.match(/<input[\s\S]*?id="ticketNumberInput"[\s\S]*?\/>/);
+  assert.ok(ticketInputMatch, 'ticketNumberInput must exist in src/pages/cekilis.astro');
+  assert.equal(/placeholder=/i.test(ticketInputMatch[0]), false, 'ticketNumberInput must not have a placeholder');
+  assert.equal(cekilisAstro.includes('00124'), false, 'Example ticket 00124 must not appear in cekilis.astro');
 
   // 4. Verify generated <script> block in /admin/dashboard parses cleanly with zero JS syntax errors
   const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);

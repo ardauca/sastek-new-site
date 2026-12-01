@@ -68,7 +68,6 @@ const prodApiBase = 'https://admin.sastek.org/api';
                 pattern="[0-9]*"
                 maxlength="32"
                 autocomplete="off"
-                placeholder="Örn: 00124"
                 required
               />
             </div>
@@ -220,7 +219,7 @@ const prodApiBase = 'https://admin.sastek.org/api';
             ticketInput.focus();
             return;
           }
-          if (!/^[0-9]{1,32}$/.test(ticketRaw) || /^0+$/.test(ticketRaw)) {
+          if (!/^[0-9]{1,32}$/.test(ticketRaw)) {
             setFeedback('Lütfen geçerli bir bilet numarası giriniz (yalnızca rakam).');
             ticketInput.focus();
             return;

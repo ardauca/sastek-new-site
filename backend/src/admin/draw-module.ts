@@ -3,6 +3,27 @@
 
 export const drawAdminStyles = `
     /* ── Event Draw (Çekiliş Yönetimi) Module Styles ───────────────────────── */
+    #page-draw {
+      width: 100%;
+      max-width: 100%;
+      min-width: 0;
+    }
+    #page-draw .page-header {
+      flex-wrap: wrap;
+      align-items: flex-start;
+    }
+    #page-draw .page-header > div {
+      min-width: 0;
+      max-width: 100%;
+    }
+    #page-draw .table-card,
+    #page-draw .draw-secondary-panel {
+      max-width: 100%;
+      min-width: 0;
+    }
+    #drawRoundSelector {
+      max-width: 100%;
+    }
     .draw-subtabs {
       display: inline-flex;
       gap: 6px;
@@ -128,12 +149,61 @@ export const drawAdminStyles = `
       border: 1px solid var(--border);
       border-radius: 10px;
       padding: 16px 20px;
-      margin-bottom: 16px;
+      margin-bottom: 14px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       flex-wrap: wrap;
       gap: 12px;
+    }
+    .draw-secondary-panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      margin-bottom: 16px;
+      overflow: hidden;
+    }
+    .draw-secondary-panel > summary {
+      list-style: none;
+      cursor: pointer;
+      padding: 12px 16px;
+      font-size: .78rem;
+      font-weight: 600;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      user-select: none;
+      transition: color .15s, background .15s;
+    }
+    .draw-secondary-panel > summary::-webkit-details-marker { display: none; }
+    .draw-secondary-panel > summary::after {
+      content: '▸';
+      font-size: .85rem;
+      color: var(--muted);
+      transition: transform .15s;
+    }
+    .draw-secondary-panel[open] > summary {
+      color: var(--text);
+      border-bottom: 1px solid var(--border-subtle);
+      background: rgba(255, 255, 255, 0.02);
+    }
+    .draw-secondary-panel[open] > summary::after {
+      transform: rotate(90deg);
+    }
+    .draw-secondary-panel-body {
+      padding: 14px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .draw-secondary-panel .table-card {
+      border: 0;
+      border-radius: 0;
+      margin-bottom: 0;
     }
     .draw-result-banner {
       background: linear-gradient(145deg, rgba(17, 24, 39, 0.96), rgba(10, 25, 44, 0.92));
@@ -196,6 +266,17 @@ export const drawAdminStyles = `
       .draw-filter-bar { grid-template-columns: 1fr 1fr; }
     }
     @media (max-width: 640px) {
+      #page-draw .page-header {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 12px;
+      }
+      #page-draw .page-header > div:last-child {
+        width: 100%;
+      }
+      #drawRoundSelector {
+        width: 100%;
+      }
       .draw-subtabs {
         display: flex;
         flex-wrap: wrap;
@@ -476,6 +557,15 @@ export const drawAdminHtml = `
             <div style="display:flex;gap:8px;flex-wrap:wrap;" id="drawActionButtons"></div>
           </div>
 
+          <!-- Secondary / Rare Draw Controls (Collapsible) -->
+          <details class="draw-secondary-panel" id="drawSecondaryActionsPanel" style="display:none;">
+            <summary id="drawSecondaryActionsSummary">⚙️ Diğer İşlemler</summary>
+            <div class="draw-secondary-panel-body">
+              <span id="drawSecondaryActionsHint" style="font-size:.75rem;color:var(--muted);"></span>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;" id="drawSecondaryActionButtons"></div>
+            </div>
+          </details>
+
           <!-- Participant List Card -->
           <div class="table-card" style="margin-bottom:18px;">
             <div class="table-card-header" style="flex-wrap:wrap;gap:10px;">
@@ -506,31 +596,34 @@ export const drawAdminHtml = `
             </div>
           </div>
 
-          <!-- Session Draw History Mini Table -->
-          <div class="table-card">
-            <div class="table-card-header">
-              <span class="card-title">Bu Oturumdaki Çekilişler</span>
-              <button class="btn btn-secondary btn-sm" onclick="openHistoryForCurrentSession()">Tüm Geçmişte Gör →</button>
+          <!-- Session Draw History Mini Table (Collapsible) -->
+          <details class="draw-secondary-panel" id="drawSessionHistoryPanel">
+            <summary>📜 Bu Oturumdaki Çekilişler</summary>
+            <div class="table-card">
+              <div class="table-card-header">
+                <span class="card-title">Oturum Çekiliş Kayıtları</span>
+                <button class="btn btn-secondary btn-sm" onclick="openHistoryForCurrentSession()">Tüm Geçmişte Gör →</button>
+              </div>
+              <div class="table-responsive">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>ÇEKİLİŞ #</th>
+                      <th>DÖNEM</th>
+                      <th>TÜR</th>
+                      <th>DURUM</th>
+                      <th>KAZANAN BİLET</th>
+                      <th>KAZANAN AD SOYAD</th>
+                      <th>BİLET SAYISI</th>
+                      <th>TARİH / SAAT</th>
+                      <th>İŞLEM</th>
+                    </tr>
+                  </thead>
+                  <tbody id="drawSessionHistoryBody"></tbody>
+                </table>
+              </div>
             </div>
-            <div class="table-responsive">
-              <table>
-                <thead>
-                  <tr>
-                    <th>ÇEKİLİŞ #</th>
-                    <th>DÖNEM</th>
-                    <th>TÜR</th>
-                    <th>DURUM</th>
-                    <th>KAZANAN BİLET</th>
-                    <th>KAZANAN AD SOYAD</th>
-                    <th>BİLET SAYISI</th>
-                    <th>TARİH / SAAT</th>
-                    <th>İŞLEM</th>
-                  </tr>
-                </thead>
-                <tbody id="drawSessionHistoryBody"></tbody>
-              </table>
-            </div>
-          </div>
+          </details>
         </div>
       </div>
 
@@ -591,25 +684,25 @@ export const drawAdminHtml = `
           </div>
         </div>
 
-        <div class="table-card">
-          <div class="table-card-header">
-            <span class="card-title">Yönetici İşlem ve Reset Kayıtları (Denetim İzi)</span>
+        <details class="draw-secondary-panel" id="drawAuditLogPanel">
+          <summary>🛡️ Yönetici İşlem ve Reset Kayıtları (Denetim İzi)</summary>
+          <div class="table-card">
+            <div class="table-responsive">
+              <table>
+                <thead>
+                  <tr>
+                    <th>TARİH / SAAT</th>
+                    <th>OTURUM</th>
+                    <th>İŞLEM</th>
+                    <th>NEDEN / AÇIKLAMA</th>
+                    <th>YÖNETİCİ</th>
+                  </tr>
+                </thead>
+                <tbody id="drawAuditTableBody"></tbody>
+              </table>
+            </div>
           </div>
-          <div class="table-responsive">
-            <table>
-              <thead>
-                <tr>
-                  <th>TARİH / SAAT</th>
-                  <th>OTURUM</th>
-                  <th>İŞLEM</th>
-                  <th>NEDEN / AÇIKLAMA</th>
-                  <th>YÖNETİCİ</th>
-                </tr>
-              </thead>
-              <tbody id="drawAuditTableBody"></tbody>
-            </table>
-          </div>
-        </div>
+        </details>
       </div>
     </div>
 `;
@@ -804,17 +897,32 @@ function clearDrawClientCaches() {
     'drawSessionHistoryBody',
     'drawHistoryTableBody',
     'drawAuditTableBody',
+    'drawSecondaryActionButtons',
   ]) {
     const el = document.getElementById(id);
     if (el) el.innerHTML = '';
   }
+  for (const id of [
+    'drawSecondaryActionsPanel',
+    'drawSessionHistoryPanel',
+    'drawAuditLogPanel',
+  ]) {
+    const panel = document.getElementById(id);
+    if (panel) panel.open = false;
+  }
+  const secPanel = document.getElementById('drawSecondaryActionsPanel');
+  if (secPanel) secPanel.style.display = 'none';
 }
 
 function startDrawPollingIfNeeded() {
   stopDrawPolling();
   drawPollTimer = setInterval(() => {
     if (document.hidden) return;
-    if (typeof isDeveloperMode === 'function' && isDeveloperMode()) return;
+    if (typeof isPresentationManageOpen === 'function') {
+      if (!isPresentationManageOpen()) return;
+    } else if (typeof isDeveloperMode === 'function' && isDeveloperMode()) {
+      return;
+    }
     const drawPage = document.getElementById('page-draw');
     const stageOpen = document.getElementById('drawStageOverlay')?.classList.contains('open');
     if (!drawPage || stageOpen) return;
@@ -1168,7 +1276,6 @@ function renderDrawSessionDetail(data) {
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <button class="btn btn-secondary" onclick="openStageByResultId(\${dr.id}, true)">🖥️ Sonuç Ekranını Aç</button>
-        \${!isCanceled && isViewingLatestRound ? \`<button class="btn btn-danger" onclick="openDrawResetModal(\${dr.id})">🔄 İptal Et & Boş Dönem Aç</button>\` : ''}
       </div>
     \`;
   } else {
@@ -1176,9 +1283,17 @@ function renderDrawSessionDetail(data) {
     resultBanner.innerHTML = '';
   }
 
-  // Action bar
+  // Primary Action bar + Collapsible Secondary Actions
   const hintEl = document.getElementById('drawActionHint');
   const btnsEl = document.getElementById('drawActionButtons');
+  const secPanel = document.getElementById('drawSecondaryActionsPanel');
+  const secSummary = document.getElementById('drawSecondaryActionsSummary');
+  const secHint = document.getElementById('drawSecondaryActionsHint');
+  const secBtns = document.getElementById('drawSecondaryActionButtons');
+
+  if (secPanel) secPanel.style.display = 'none';
+  if (secBtns) secBtns.innerHTML = '';
+  if (secHint) secHint.textContent = '';
 
   if (!isViewingLatestRound) {
     hintEl.textContent = 'Geçmiş bir katılım dönemini inceliyorsunuz. İşlem yapmak için güncel döneme geçin.';
@@ -1194,17 +1309,29 @@ function renderDrawSessionDetail(data) {
       ? 'Katılım devam ediyor. Çekilişi başlattığınızda katılım kapanır ve çark ekranına geçilir.'
       : 'Henüz bilet kaydı yok. Çekiliş başlatabilmek için en az 1 katılımcı kaydı gereklidir.';
     btnsEl.innerHTML = \`
-      <button class="btn btn-secondary" \${!canDraw ? 'disabled style="opacity:.45;cursor:not-allowed"' : ''} onclick="executeDrawNow('test')">🧪 Test Çekilişi Yap</button>
       <button class="btn btn-primary" \${!canDraw ? 'disabled style="opacity:.45;cursor:not-allowed"' : ''} onclick="openStartRealDrawModal()">🎯 Gerçek Çekilişi Başlat</button>
     \`;
+    if (secPanel && secBtns) {
+      secPanel.style.display = 'block';
+      if (secSummary) secSummary.textContent = '🧪 Diğer İşlemler — Test Çekilişi';
+      if (secHint) secHint.textContent = 'Gerçek havuzu ve katılım dönemini etkilemeden prova çarkı döndürebilirsiniz.';
+      secBtns.innerHTML = \`
+        <button class="btn btn-secondary" \${!canDraw ? 'disabled style="opacity:.45;cursor:not-allowed"' : ''} onclick="executeDrawNow('test')">🧪 Test Çekilişi Yap</button>
+      \`;
+    }
   } else {
-    hintEl.textContent = 'Bu katılım dönemi tamamlandı. Yeni çekiliş için önceki sonucu koruyarak yeni boş dönem açabilir veya çekilişi iptal edip sıfırlayabilirsiniz.';
+    hintEl.textContent = 'Bu katılım dönemi tamamlandı. Önceki sonucu koruyarak yeni boş katılım dönemi başlatabilirsiniz.';
     btnsEl.innerHTML = \`
-      <button class="btn btn-secondary" onclick="startFreshRoundKeepWinner(\${session.id})">➕ Yeni Boş Katılım Dönemi Başlat</button>
-      \${selected_round_real_draw && selected_round_real_draw.draw_status !== 'canceled'
-        ? \`<button class="btn btn-danger" onclick="openDrawResetModal(\${selected_round_real_draw.id})">🔄 Çekilişi İptal Et / Sıfırla</button>\`
-        : ''}
+      <button class="btn btn-primary" onclick="startFreshRoundKeepWinner(\${session.id})">➕ Yeni Boş Katılım Dönemi Başlat</button>
     \`;
+    if (selected_round_real_draw && selected_round_real_draw.draw_status !== 'canceled' && secPanel && secBtns) {
+      secPanel.style.display = 'block';
+      if (secSummary) secSummary.textContent = '🔄 Diğer İşlemler — Çekilişi İptal Et / Sıfırla';
+      if (secHint) secHint.textContent = 'Önceki sonuç geçmiş defterinde "İptal Edildi" olarak korunur ve boş yeni dönem açılır.';
+      secBtns.innerHTML = \`
+        <button class="btn btn-danger" onclick="openDrawResetModal(\${selected_round_real_draw.id})">🔄 Çekilişi İptal Et / Sıfırla</button>
+      \`;
+    }
   }
 
   // Entries table
@@ -1736,11 +1863,13 @@ function exitDrawStageOverlay() {
     history.replaceState(null, '', window.location.pathname);
   }
 
-  if (typeof isDeveloperMode === 'function' && !isDeveloperMode()) {
+  if (typeof isPresentationManageOpen === 'function' && isPresentationManageOpen()) {
     loadDrawSessionsList();
     if (currentDrawSessionId && document.getElementById('drawSessionDetailWrap')?.style.display !== 'none') {
       loadDrawSessionDetail(currentDrawSessionId, currentDrawSelectedRoundId, true);
     }
+  } else if (typeof isDeveloperMode === 'function' && !isDeveloperMode()) {
+    if (typeof loadPresentationState === 'function') loadPresentationState(true);
   }
 }
 
@@ -1771,9 +1900,14 @@ async function restoreDrawStageFromUrlHash() {
     document.body.style.overflow = 'hidden';
   }
 
-  // Keep Sunum Modu intact on hash reload: never mount developer workspace or fetch general admin lists
+  // Keep Sunum Modu Home intact on hash reload: never mount developer workspace or auto-open manage view
   const opened = await openStageByResultId(resultId, true);
-  await loadDrawModule();
+  if (typeof loadPresentationState === 'function') {
+    await loadPresentationState(true);
+  }
+  if (typeof startPresentationPolling === 'function') {
+    startPresentationPolling();
+  }
 
   if (!opened && overlay) {
     overlay.classList.remove('open');

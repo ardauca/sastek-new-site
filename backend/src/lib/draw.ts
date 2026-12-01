@@ -31,11 +31,7 @@ export function normalizeTicketNumber(raw: unknown): TicketValidationResult {
     return { ok: false, error: 'Bilet numarası yalnızca rakamlardan oluşmalıdır.' };
   }
 
-  if (/^0+$/.test(trimmed)) {
-    return { ok: false, error: 'Geçerli bir bilet numarası giriniz.' };
-  }
-
-  const normalized = trimmed.replace(/^0+/, '');
+  const normalized = trimmed.replace(/^0+/, '') || '0';
   return {
     ok: true,
     original: trimmed,
