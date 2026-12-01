@@ -66,7 +66,7 @@ const prodApiBase = 'https://admin.sastek.org/api';
                 type="text"
                 inputmode="numeric"
                 pattern="[0-9]*"
-                maxlength="32"
+                maxlength="5"
                 autocomplete="off"
                 required
               />
@@ -194,9 +194,9 @@ const prodApiBase = 'https://admin.sastek.org/api';
           }
         }
 
-        // Keep ticket input clean digits while preserving leading zeros as string
+        // Keep ticket input clean digits (max 5) while preserving leading zeros as string
         ticketInput.addEventListener('input', () => {
-          const cleaned = ticketInput.value.replace(/[^0-9]/g, '');
+          const cleaned = ticketInput.value.replace(/[^0-9]/g, '').slice(0, 5);
           if (ticketInput.value !== cleaned) {
             ticketInput.value = cleaned;
           }
@@ -219,8 +219,8 @@ const prodApiBase = 'https://admin.sastek.org/api';
             ticketInput.focus();
             return;
           }
-          if (!/^[0-9]{1,32}$/.test(ticketRaw)) {
-            setFeedback('Lütfen geçerli bir bilet numarası giriniz (yalnızca rakam).');
+          if (!/^[0-9]{1,5}$/.test(ticketRaw)) {
+            setFeedback('Lütfen en fazla 5 haneli geçerli bir bilet numarası giriniz (yalnızca rakam).');
             ticketInput.focus();
             return;
           }

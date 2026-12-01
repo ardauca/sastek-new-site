@@ -11,7 +11,7 @@ export type NameValidationResult =
 /**
  * Validates and normalizes a ticket number as a pure string (NEVER converts to Number).
  * Leading zeros are stripped for uniqueness comparison while preserving the original string
- * and full precision for arbitrarily long digit sequences (up to 32 digits).
+ * (up to 5 digits).
  */
 export function normalizeTicketNumber(raw: unknown): TicketValidationResult {
   if (typeof raw !== 'string') {
@@ -23,8 +23,8 @@ export function normalizeTicketNumber(raw: unknown): TicketValidationResult {
     return { ok: false, error: 'Bilet numarası zorunludur.' };
   }
 
-  if (trimmed.length > 32) {
-    return { ok: false, error: 'Bilet numarası en fazla 32 karakter olabilir.' };
+  if (trimmed.length > 5) {
+    return { ok: false, error: 'Bilet numarası en fazla 5 haneli olabilir.' };
   }
 
   if (!/^[0-9]+$/.test(trimmed)) {

@@ -219,27 +219,29 @@ test('Unit: Leading zeros normalize identically while preserving original string
   assert.equal(b.normalized, '124');
   assert.equal(c.normalized, '124');
 
-  // 28-digit ticket number (far beyond Number.MAX_SAFE_INTEGER = 9007199254740991)
-  const huge = drawLib.normalizeTicketNumber('00009999999999999999999999991234');
-  assert.equal(huge.ok, true);
-  assert.equal(huge.original, '00009999999999999999999999991234');
-  assert.equal(huge.normalized, '9999999999999999999999991234');
+  // Max 5-digit ticket boundary
+  const maxFive = drawLib.normalizeTicketNumber('99999');
+  assert.equal(maxFive.ok, true);
+  assert.equal(maxFive.original, '99999');
+  assert.equal(maxFive.normalized, '99999');
 
-  // Zero-only tickets normalize to '0'
+  // Zero-only tickets (up to 5 digits) normalize to '0'
   const z1 = drawLib.normalizeTicketNumber('0000');
   const z2 = drawLib.normalizeTicketNumber('0');
-  const z3 = drawLib.normalizeTicketNumber('000000');
+  const z3 = drawLib.normalizeTicketNumber('00000');
   assert.equal(z1.ok && z2.ok && z3.ok, true);
   assert.equal(z1.original, '0000');
   assert.equal(z1.normalized, '0');
   assert.equal(z2.normalized, '0');
   assert.equal(z3.normalized, '0');
 
-  // Invalid tickets
+  // Invalid tickets (including >5 digits)
   assert.equal(drawLib.normalizeTicketNumber('').ok, false);
   assert.equal(drawLib.normalizeTicketNumber('12A4').ok, false);
   assert.equal(drawLib.normalizeTicketNumber('-124').ok, false);
-  assert.equal(drawLib.normalizeTicketNumber('1'.repeat(33)).ok, false);
+  assert.equal(drawLib.normalizeTicketNumber('123456').ok, false);
+  assert.equal(drawLib.normalizeTicketNumber('000001').ok, false);
+  assert.equal(drawLib.normalizeTicketNumber('000000').ok, false);
 });
 
 test('Unit: Participant full name validation enforces Ad + Soyad and blocks invalid payloads', () => {
@@ -507,8 +509,8 @@ test('Integration: Leading-zero duplicate prevention, multiple tickets per perso
   });
   assert.equal(first.status, 201);
 
-  // '0124' and '124' MUST be rejected as duplicate in the same round
-  for (const variant of ['0124', '124', '0000124']) {
+  // '0124', '124', '00124' MUST be rejected as duplicate in the same round
+  for (const variant of ['0124', '124', '00124']) {
     const dup = await callWorker(env, executionCtx, '/api/draw/entries', {
       method: 'POST',
       headers: { 'CF-Connecting-IP': '10.1.0.2', 'User-Agent': `User-${variant}` },
@@ -518,6 +520,14 @@ test('Integration: Leading-zero duplicate prevention, multiple tickets per perso
     const dupJson = await dup.json();
     assert.equal(dupJson.code, 'DUPLICATE_TICKET');
   }
+
+  // >5 digit ticket MUST be rejected with 400
+  const tooLong = await callWorker(env, executionCtx, '/api/draw/entries', {
+    method: 'POST',
+    headers: { 'CF-Connecting-IP': '10.1.0.3', 'User-Agent': 'User-TooLong' },
+    body: { ticket_number: '000124', participant_name: 'Başka Kişi' },
+  });
+  assert.equal(tooLong.status, 400);
 
   // Same person ('Arda Uça') CAN register a different ticket '00125'
   const secondTicketSamePerson = await callWorker(env, executionCtx, '/api/draw/entries', {
@@ -1341,6 +1351,7 @@ test('Presentation Mode UI: Defaults to Draw Home with session shortcuts, keeps 
   assert.ok(outsideTemplate.includes('id="devModeGateModal"'));
   assert.ok(outsideTemplate.includes('id="devModePinInput"'));
   assert.ok(outsideTemplate.includes('id="drawStageOverlay"'));
+  assert.ok(outsideTemplate.includes('id="drawWheelCountdown"'));
 
   // Removed UI items must NOT exist
   assert.equal(html.includes('Seyirciye Güvenli Görünüm'), false, 'Removed subtitle must not appear');
@@ -1387,6 +1398,7 @@ test('Presentation Mode UI: Defaults to Draw Home with session shortcuts, keeps 
   const ticketInputMatch = cekilisAstro.match(/<input[\s\S]*?id="ticketNumberInput"[\s\S]*?\/>/);
   assert.ok(ticketInputMatch, 'ticketNumberInput must exist in src/pages/cekilis.astro');
   assert.equal(/placeholder=/i.test(ticketInputMatch[0]), false, 'ticketNumberInput must not have a placeholder');
+  assert.equal(/maxlength="5"/i.test(ticketInputMatch[0]), true, 'ticketNumberInput must enforce maxlength="5"');
   assert.equal(cekilisAstro.includes('00124'), false, 'Example ticket 00124 must not appear in cekilis.astro');
 
   // 4. Verify generated <script> block in /admin/dashboard parses cleanly with zero JS syntax errors

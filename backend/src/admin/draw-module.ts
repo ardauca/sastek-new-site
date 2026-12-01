@@ -426,6 +426,37 @@ export const drawAdminStyles = `
         0 0 0 8px rgba(0, 212, 255, 0.35),
         0 24px 70px rgba(0, 0, 0, 0.75);
     }
+    .draw-wheel-countdown {
+      position: absolute;
+      inset: 0;
+      display: none;
+      place-items: center;
+      z-index: 6;
+      pointer-events: none;
+    }
+    .draw-wheel-countdown.active {
+      display: grid;
+    }
+    .draw-wheel-countdown-num {
+      width: clamp(104px, 22vw, 146px);
+      height: clamp(104px, 22vw, 146px);
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: rgba(4, 10, 20, 0.90);
+      border: 3px solid #00d4ff;
+      box-shadow: 0 0 42px rgba(0, 212, 255, 0.55), inset 0 0 18px rgba(0, 212, 255, 0.18);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: clamp(3rem, 7vw, 4.6rem);
+      font-weight: 900;
+      color: #ffffff;
+      text-shadow: 0 0 24px rgba(0, 212, 255, 0.65);
+      animation: drawCountdownPop .42s cubic-bezier(.22, 1, .36, 1);
+    }
+    @keyframes drawCountdownPop {
+      0% { transform: scale(1.32); opacity: .25; }
+      100% { transform: scale(1); opacity: 1; }
+    }
     .draw-winner-panel {
       background: linear-gradient(145deg, rgba(13, 32, 53, 0.85), rgba(7, 21, 38, 0.92));
       border: 1px solid rgba(130, 164, 196, 0.28);
@@ -795,6 +826,9 @@ export const drawStageOverlayHtml = `
     <div class="draw-wheel-frame">
       <div class="draw-wheel-pointer" aria-hidden="true"></div>
       <canvas id="drawWheelCanvas" width="760" height="760"></canvas>
+      <div class="draw-wheel-countdown" id="drawWheelCountdown" aria-live="polite">
+        <div class="draw-wheel-countdown-num" id="drawWheelCountdownNum">3</div>
+      </div>
     </div>
 
     <div class="draw-winner-panel" id="drawWinnerPanel">
@@ -828,6 +862,7 @@ let drawHistoryDebounceTimer = null;
 // Wheel state
 let activeStageData = null;
 let wheelAnimFrameId = null;
+let wheelCountdownTimer = null;
 let wheelIsSpinning = false;
 let currentWheelRotation = 0;
 
@@ -1646,8 +1681,18 @@ async function openStageByResultId(resultId, skipAnimation = false) {
   }
 }
 
+function clearWheelCountdown() {
+  if (wheelCountdownTimer) {
+    clearTimeout(wheelCountdownTimer);
+    wheelCountdownTimer = null;
+  }
+  const cdWrap = document.getElementById('drawWheelCountdown');
+  if (cdWrap) cdWrap.classList.remove('active');
+}
+
 function launchDrawStageOverlay(stage, skipAnimation = false) {
   if (typeof syncStageCloseButtonLabel === 'function') syncStageCloseButtonLabel();
+  clearWheelCountdown();
   if (wheelAnimFrameId) {
     cancelAnimationFrame(wheelAnimFrameId);
     wheelAnimFrameId = null;
@@ -1662,6 +1707,8 @@ function launchDrawStageOverlay(stage, skipAnimation = false) {
   const ticketEl = document.getElementById('drawWinnerTicketDisplay');
   const metaEl = document.getElementById('drawWinnerMetaInfo');
   const poolBadge = document.getElementById('drawStagePoolBadge');
+  const cdWrap = document.getElementById('drawWheelCountdown');
+  const cdNum = document.getElementById('drawWheelCountdownNum');
 
   testRibbon.style.display = isTest ? 'block' : 'none';
   document.getElementById('drawStageSessionTitle').textContent =
@@ -1699,43 +1746,75 @@ function launchDrawStageOverlay(stage, skipAnimation = false) {
     return;
   }
 
-  // Smooth decelerating spin to exact server-determined winning slice
+  // First show stationary wheel + 3-2-1 countdown, then spin smoothly to server-determined winner
   wheelIsSpinning = true;
   winnerPanel.classList.remove('revealed');
-  eyebrowEl.textContent = isTest ? 'TEST ÇARKI DÖNÜYOR…' : 'ÇARK DÖNÜYOR…';
-  ticketEl.textContent = '•••••';
-  metaEl.textContent = 'Kazanan bilet belirleniyor...';
-
   const startRot = currentWheelRotation % (Math.PI * 2);
-  const twoPi = Math.PI * 2;
-  const positiveDelta = ((exactTargetBase - startRot) % twoPi + twoPi) % twoPi;
-  const totalSpins = 6 * twoPi;
-  const finalRot = startRot + positiveDelta + totalSpins;
-  const durationMs = 5200;
-  const startTime = performance.now();
+  drawWheelFrame(tickets, startRot, -1, false);
 
-  function stepWheel(now) {
-    const elapsed = now - startTime;
-    const t = Math.min(1, Math.max(0, elapsed / durationMs));
-    // Smooth quartic ease-out
-    const eased = 1 - Math.pow(1 - t, 4);
-    currentWheelRotation = startRot + (finalRot - startRot) * eased;
+  function startWheelSpin() {
+    clearWheelCountdown();
+    if (!overlay.classList.contains('open')) return;
+    eyebrowEl.textContent = isTest ? 'TEST ÇARKI DÖNÜYOR…' : 'ÇARK DÖNÜYOR…';
+    ticketEl.textContent = '•••••';
+    metaEl.textContent = 'Kazanan bilet belirleniyor...';
 
-    const activeIdx = getSliceIndexAtPointer(tickets.length, currentWheelRotation);
-    drawWheelFrame(tickets, currentWheelRotation, activeIdx, t >= 1);
+    const twoPi = Math.PI * 2;
+    const positiveDelta = ((exactTargetBase - startRot) % twoPi + twoPi) % twoPi;
+    const totalSpins = 6 * twoPi;
+    const finalRot = startRot + positiveDelta + totalSpins;
+    const durationMs = 5200;
+    const startTime = performance.now();
 
-    if (t < 1) {
-      ticketEl.textContent = tickets[activeIdx] || '•••••';
-      wheelAnimFrameId = requestAnimationFrame(stepWheel);
+    function stepWheel(now) {
+      const elapsed = now - startTime;
+      const t = Math.min(1, Math.max(0, elapsed / durationMs));
+      // Smooth quartic ease-out
+      const eased = 1 - Math.pow(1 - t, 4);
+      currentWheelRotation = startRot + (finalRot - startRot) * eased;
+
+      const activeIdx = getSliceIndexAtPointer(tickets.length, currentWheelRotation);
+      drawWheelFrame(tickets, currentWheelRotation, activeIdx, t >= 1);
+
+      if (t < 1) {
+        ticketEl.textContent = tickets[activeIdx] || '•••••';
+        wheelAnimFrameId = requestAnimationFrame(stepWheel);
+      } else {
+        wheelIsSpinning = false;
+        currentWheelRotation = exactTargetBase;
+        drawWheelFrame(tickets, currentWheelRotation, winnerIndex, true);
+        revealStageWinner(stage);
+      }
+    }
+
+    wheelAnimFrameId = requestAnimationFrame(stepWheel);
+  }
+
+  let countdown = 3;
+  function showCountdownTick() {
+    if (!overlay.classList.contains('open')) {
+      clearWheelCountdown();
+      return;
+    }
+    eyebrowEl.textContent = isTest ? 'TEST ÇEKİLİŞİ BAŞLIYOR…' : 'ÇEKİLİŞ BAŞLIYOR…';
+    ticketEl.textContent = String(countdown);
+    metaEl.textContent = 'Geri sayım tamamlandığında çark dönecek...';
+    if (cdWrap && cdNum) {
+      cdNum.textContent = String(countdown);
+      cdNum.style.animation = 'none';
+      void cdNum.offsetWidth;
+      cdNum.style.animation = '';
+      cdWrap.classList.add('active');
+    }
+    if (countdown > 1) {
+      countdown -= 1;
+      wheelCountdownTimer = setTimeout(showCountdownTick, 950);
     } else {
-      wheelIsSpinning = false;
-      currentWheelRotation = exactTargetBase;
-      drawWheelFrame(tickets, currentWheelRotation, winnerIndex, true);
-      revealStageWinner(stage);
+      wheelCountdownTimer = setTimeout(startWheelSpin, 950);
     }
   }
 
-  wheelAnimFrameId = requestAnimationFrame(stepWheel);
+  showCountdownTick();
 }
 
 function getSliceIndexAtPointer(count, rotation) {
@@ -1847,6 +1926,7 @@ function exitDrawStageOverlay() {
       return;
     }
   }
+  clearWheelCountdown();
   if (wheelAnimFrameId) {
     cancelAnimationFrame(wheelAnimFrameId);
     wheelAnimFrameId = null;
