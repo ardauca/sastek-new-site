@@ -149,7 +149,31 @@ export const presentationModeStyles = `
       border: 1px solid rgba(255, 107, 26, 0.55);
       border-radius: 14px;
       padding: 18px 16px;
-      margin-bottom: 24px;
+      margin-bottom: 18px;
+    }
+    .presentation-winners-strip {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 22px;
+    }
+    .presentation-winner-chip {
+      padding: 5px 11px;
+      border-radius: 999px;
+      background: rgba(0, 212, 255, 0.08);
+      border: 1px solid rgba(0, 212, 255, 0.28);
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: .74rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: border-color .15s, background .15s;
+    }
+    .presentation-winner-chip:hover {
+      border-color: var(--signal);
+      background: rgba(0, 212, 255, 0.16);
     }
     .presentation-winner-ticket-num {
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -346,7 +370,7 @@ export const presentationModeHtml = `
     <div style="background:rgba(255,255,255,.03);border:1px solid var(--border);border-radius:8px;padding:12px 14px;margin-bottom:14px;font-size:.78rem;line-height:1.65;">
       <div>• Katılım Dönemi: <b id="presConfirmRoundLabel">—</b></div>
       <div>• Havuzdaki Bilet Sayısı: <b id="presConfirmCountLabel" style="color:var(--signal);">0</b></div>
-      <div style="color:var(--warn);margin-top:6px;">⚠️ Çekiliş başladığı anda bu dönem kapanır ve sunucu tarafında kalıcı kazanan belirlenir.</div>
+      <div id="presConfirmWarningNote" style="color:var(--warn);margin-top:6px;">⚠️ Çekiliş başladığı anda bu dönem kapanır ve sunucu tarafında kalıcı kazanan belirlenir.</div>
     </div>
     <div class="modal-actions">
       <button type="button" class="btn-ghost" onclick="closeModal('presentationConfirmDrawModal')">Vazgeç</button>
@@ -543,17 +567,36 @@ function renderPresentationStage() {
         </div>
       \`;
     } else if (hasCompletedDraw) {
+      const remainingCount = Number(active.current_round_remaining_eligible ?? 0);
+      const winners = Array.isArray(active.completed_round_winners) ? active.completed_round_winners : [];
+      const winCount = winners.length || Number(active.current_round_completed_real_draws || 1);
+      const canRepeat = remainingCount > 0;
+      const winnersStripHtml = winners.length > 1
+        ? \`<div class="presentation-winners-strip">\${winners.map((w, idx) =>
+            \`<button type="button" class="presentation-winner-chip" onclick="openStageByResultId(\${Number(w.id)}, true)" title="\${idx + 1}. Kazanan biletin ekranını aç">#\${idx + 1}: \${escapeHtml(w.winning_ticket_number)}</button>\`
+          ).join('')}</div>\`
+        : '';
+
       card.innerHTML = \`
-        <div class="presentation-status-pill is-done">✓ ÇEKİLİŞ TAMAMLANDI</div>
+        <div class="presentation-status-pill is-done">✓ \${winCount > 1 ? winCount + ' ÇEKİLİŞ TAMAMLANDI' : 'ÇEKİLİŞ TAMAMLANDI'}</div>
         <h2 class="presentation-session-title">\${escapeHtml(active.name)}</h2>
-        <p class="presentation-session-sub">\${roundNum}. Katılım Dönemi • Toplam \${entryCount} Bilet</p>
+        <p class="presentation-session-sub">\${roundNum}. Katılım Dönemi • Toplam \${entryCount} Bilet • Kalan \${remainingCount} Bilet</p>
         <div class="presentation-winner-ticket-card">
-          <div class="presentation-metric-label" style="color:var(--signal);">KAZANAN BİLET NUMARASI</div>
+          <div class="presentation-metric-label" style="color:var(--signal);">\${winCount > 1 ? winCount + '. KAZANAN BİLET NUMARASI' : 'KAZANAN BİLET NUMARASI'}</div>
           <div class="presentation-winner-ticket-num">\${escapeHtml(active.current_round_winning_ticket || '—')}</div>
         </div>
+        \${winnersStripHtml}
         <div class="presentation-stage-actions">
-          <button type="button" class="btn btn-primary presentation-cta-btn" onclick="openStageByResultId(\${Number(active.current_round_real_draw_id)}, true)">
-            🖥️ Tam Ekran Sonucu Göster
+          <button
+            type="button"
+            class="btn btn-primary presentation-cta-btn"
+            \${!canRepeat ? 'disabled style="opacity:.45;cursor:not-allowed;"' : ''}
+            onclick="openPresentationStartDrawModal()"
+          >
+            \${canRepeat ? \`🎯 Yeni Çekiliş Başlat (Kalan: \${remainingCount})\` : '✓ Tüm Biletler Çekildi'}
+          </button>
+          <button type="button" class="btn btn-secondary presentation-cta-btn" onclick="openStageByResultId(\${Number(active.current_round_real_draw_id)}, true)">
+            🖥️ Sonucu Göster
           </button>
         </div>
       \`;
@@ -614,15 +657,32 @@ async function selectPresentationSession(sessionId) {
 
 function openPresentationStartDrawModal() {
   const active = presentationState.active_session;
-  if (!active || active.current_round_status !== 'open') return;
-  const count = Number(active.current_entry_count || 0);
+  if (!active) return;
+  const isRepeat = active.current_round_status === 'completed';
+  if (active.current_round_status !== 'open' && !isRepeat) return;
+  const count = isRepeat
+    ? Number(active.current_round_remaining_eligible ?? 0)
+    : Number(active.current_entry_count || 0);
   if (count <= 0) {
-    toast('Katılımcı havuzu boşken çekiliş başlatılamaz', 'error');
+    toast(
+      isRepeat
+        ? 'Bu dönemdeki tüm biletler zaten kazandı'
+        : 'Katılımcı havuzu boşken çekiliş başlatılamaz',
+      'error'
+    );
     return;
   }
   document.getElementById('presConfirmSessionName').textContent = active.name;
   document.getElementById('presConfirmRoundLabel').textContent = (active.current_round_number || 1) + '. Katılım Dönemi';
-  document.getElementById('presConfirmCountLabel').textContent = count + ' geçerli bilet';
+  document.getElementById('presConfirmCountLabel').textContent = isRepeat
+    ? count + ' kalan geçerli bilet'
+    : count + ' geçerli bilet';
+  const warnEl = document.getElementById('presConfirmWarningNote');
+  if (warnEl) {
+    warnEl.textContent = isRepeat
+      ? '⚠️ Önceki çekilişlerde kazanan biletler hariç tutularak mevcut kilitli havuzdan yeni bir kazanan belirlenecektir.'
+      : '⚠️ Çekiliş başladığı anda bu dönem kapanır ve sunucu tarafında kalıcı kazanan belirlenir.';
+  }
   openModal('presentationConfirmDrawModal');
 }
 
@@ -633,12 +693,22 @@ async function executePresentationRealDraw() {
   const btn = document.getElementById('btnPresConfirmStartDraw');
   if (btn) { btn.disabled = true; btn.textContent = 'Çekiliş Başlatılıyor...'; }
 
+  const isRepeat = active.current_round_status === 'completed';
+  const payload = {
+    draw_type: 'real',
+    round_id: active.current_round_id ?? null,
+    allow_repeat: isRepeat,
+  };
+  if (isRepeat) {
+    payload.expected_real_draw_count = Number(active.current_round_completed_real_draws ?? 0);
+  }
+
   try {
     const r = await fetch(\`/api/draw/admin/sessions/\${Number(active.id)}/draw\`, {
       method: 'POST',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ draw_type: 'real', round_id: active.current_round_id ?? null }),
+      body: JSON.stringify(payload),
     });
     const data = await r.json().catch(() => ({}));
     closeModal('presentationConfirmDrawModal');

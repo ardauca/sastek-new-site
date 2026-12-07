@@ -386,6 +386,23 @@ drawRoutes.get('/admin/presentation', async (c) => {
       (
         SELECT COUNT(*) FROM draw_entries e WHERE e.participation_round_id = lr.id
       ) AS current_entry_count,
+      (
+        SELECT COUNT(*) FROM draw_results dr_cnt
+        WHERE dr_cnt.participation_round_id = lr.id
+          AND dr_cnt.draw_type = 'real'
+          AND dr_cnt.draw_status = 'completed'
+      ) AS current_round_completed_real_draws,
+      (
+        SELECT COUNT(*) FROM draw_entries e2
+        WHERE e2.participation_round_id = lr.id
+          AND NOT EXISTS (
+            SELECT 1 FROM draw_results dr_win
+            WHERE dr_win.participation_round_id = lr.id
+              AND dr_win.draw_type = 'real'
+              AND dr_win.draw_status = 'completed'
+              AND dr_win.winning_entry_id = e2.id
+          )
+      ) AS current_round_remaining_eligible,
       dr.id AS current_round_real_draw_id,
       dr.draw_number AS current_round_draw_number,
       dr.draw_status AS current_round_draw_status,
@@ -399,8 +416,13 @@ drawRoutes.get('/admin/presentation', async (c) => {
         LIMIT 1
       )
     LEFT JOIN draw_results dr
-      ON dr.participation_round_id = lr.id
-      AND dr.draw_type = 'real'
+      ON dr.id = (
+        SELECT dr2.id FROM draw_results dr2
+        WHERE dr2.participation_round_id = lr.id
+          AND dr2.draw_type = 'real'
+        ORDER BY dr2.id DESC
+        LIMIT 1
+      )
     WHERE s.deleted_at IS NULL
     ORDER BY s.id ASC
   `).all<{
@@ -411,6 +433,8 @@ drawRoutes.get('/admin/presentation', async (c) => {
     current_round_number: number | null;
     current_round_status: 'open' | 'completed' | 'canceled' | null;
     current_entry_count: number;
+    current_round_completed_real_draws: number;
+    current_round_remaining_eligible: number;
     current_round_real_draw_id: number | null;
     current_round_draw_number: number | null;
     current_round_draw_status: 'completed' | 'canceled' | null;
@@ -418,7 +442,26 @@ drawRoutes.get('/admin/presentation', async (c) => {
   }>();
 
   const sessions = sessionsRes.results || [];
-  const activeSession = sessions.find((s) => Number(s.is_active) === 1) || null;
+  const activeSessionRaw = sessions.find((s) => Number(s.is_active) === 1) || null;
+
+  let completedRoundWinners: Array<{ id: number; draw_number: number; winning_ticket_number: string }> = [];
+  if (activeSessionRaw?.current_round_id) {
+    const winnersRes = await c.env.DB.prepare(`
+      SELECT id, draw_number, winning_ticket_number
+      FROM draw_results
+      WHERE participation_round_id = ?
+        AND draw_type = 'real'
+        AND draw_status = 'completed'
+      ORDER BY draw_number ASC
+    `)
+      .bind(activeSessionRaw.current_round_id)
+      .all<{ id: number; draw_number: number; winning_ticket_number: string }>();
+    completedRoundWinners = winnersRes.results || [];
+  }
+
+  const activeSession = activeSessionRaw
+    ? { ...activeSessionRaw, completed_round_winners: completedRoundWinners }
+    : null;
 
   return c.json({
     active_session: activeSession,
@@ -788,6 +831,8 @@ drawRoutes.get('/admin/sessions/:id', async (c) => {
 
   let entries: Array<Pick<DrawEntry, 'id' | 'ticket_number_original' | 'ticket_number_normalized' | 'participant_name' | 'created_at'>> = [];
   let selectedRoundRealDraw: (DrawResult & { round_number?: number }) | null = null;
+  let selectedRoundRealDraws: Array<DrawResult & { round_number: number }> = [];
+  let wonEntryIds: number[] = [];
 
   if (selectedRound) {
     const entriesRes = await c.env.DB.prepare(`
@@ -812,16 +857,26 @@ drawRoutes.get('/admin/sessions/:id', async (c) => {
       });
     }
 
-    selectedRoundRealDraw = await c.env.DB.prepare(`
+    const roundRealDrawsRes = await c.env.DB.prepare(`
       SELECT dr.*, r.round_number
       FROM draw_results dr
       INNER JOIN draw_rounds r ON r.id = dr.participation_round_id
       WHERE dr.participation_round_id = ? AND dr.draw_type = 'real'
-      LIMIT 1
+      ORDER BY dr.id DESC
     `)
       .bind(selectedRound.id)
-      .first<DrawResult & { round_number: number }>();
+      .all<DrawResult & { round_number: number }>();
+
+    selectedRoundRealDraws = roundRealDrawsRes.results || [];
+    selectedRoundRealDraw = selectedRoundRealDraws[0] || null;
+    wonEntryIds = selectedRoundRealDraws
+      .filter((d) => d.draw_status === 'completed')
+      .map((d) => Number(d.winning_entry_id));
   }
+
+  const totalEntriesInRound = selectedRound?.entry_count ?? 0;
+  const completedRealDrawsInRound = wonEntryIds.length;
+  const remainingEligibleCount = Math.max(0, totalEntriesInRound - completedRealDrawsInRound);
 
   const sessionDrawsRes = await c.env.DB.prepare(`
     SELECT
@@ -854,9 +909,13 @@ drawRoutes.get('/admin/sessions/:id', async (c) => {
     session,
     rounds,
     selected_round: selectedRound,
-    total_entries_in_round: selectedRound?.entry_count ?? 0,
+    total_entries_in_round: totalEntriesInRound,
+    remaining_eligible_count: remainingEligibleCount,
+    completed_real_draws_in_round: completedRealDrawsInRound,
+    won_entry_ids: wonEntryIds,
     entries,
     selected_round_real_draw: selectedRoundRealDraw,
+    selected_round_real_draws: selectedRoundRealDraws,
     session_draws: sessionDrawsRes.results || [],
   });
 });
@@ -870,7 +929,7 @@ drawRoutes.post('/admin/sessions/:id/draw', async (c) => {
     return c.json({ error: 'Geçersiz oturum ID.' }, 400);
   }
 
-  let body: { draw_type?: unknown; round_id?: unknown } = {};
+  let body: { draw_type?: unknown; round_id?: unknown; allow_repeat?: unknown; expected_real_draw_count?: unknown } = {};
   try {
     body = await c.req.json();
   } catch {
@@ -880,6 +939,16 @@ drawRoutes.post('/admin/sessions/:id/draw', async (c) => {
   const drawType = body.draw_type === 'test' ? 'test' : body.draw_type === undefined || body.draw_type === 'real' ? 'real' : null;
   if (!drawType) {
     return c.json({ error: 'Geçersiz çekiliş türü (real veya test olmalıdır).' }, 400);
+  }
+
+  const allowRepeat = Boolean(body.allow_repeat);
+  let expectedRealDrawCount: number | null = null;
+  if (body.expected_real_draw_count !== undefined && body.expected_real_draw_count !== null && body.expected_real_draw_count !== '') {
+    const parsedExpected = Number(body.expected_real_draw_count);
+    if (!Number.isInteger(parsedExpected) || parsedExpected < 0) {
+      return c.json({ error: 'Geçersiz beklenen çekiliş sayısı.' }, 400);
+    }
+    expectedRealDrawCount = parsedExpected;
   }
 
   if (body.round_id !== undefined && body.round_id !== null && body.round_id !== '') {
@@ -932,9 +1001,281 @@ drawRoutes.post('/admin/sessions/:id/draw', async (c) => {
           .bind(sessionId)
           .first<DrawRound>();
 
+        // ── MULTI-DRAW ON LOCKED (COMPLETED) ROUND ─────────────────────────
+        // When allow_repeat === true and the latest round is locked ('completed'),
+        // draw the next prize winner strictly from remaining entries that have NOT won
+        // any completed real draw in this round. QR participation stays closed!
+        if (allowRepeat && latestRound && latestRound.status === 'completed') {
+          if (
+            body.round_id !== undefined &&
+            body.round_id !== null &&
+            body.round_id !== '' &&
+            Number(body.round_id) !== latestRound.id
+          ) {
+            return c.json(
+              {
+                error: 'Seçilen katılım dönemi güncel dönem değil. Lütfen ekranı yenileyin.',
+                code: 'ROUND_MISMATCH',
+              },
+              409
+            );
+          }
+
+          const priorCountRow = await c.env.DB.prepare(`
+            SELECT COUNT(*) AS cnt
+            FROM draw_results
+            WHERE participation_round_id = ?
+              AND draw_type = 'real'
+              AND draw_status = 'completed'
+          `)
+            .bind(latestRound.id)
+            .first<{ cnt: number }>();
+
+          const existingCompletedCount = Number(priorCountRow?.cnt ?? 0);
+          if (expectedRealDrawCount !== null && expectedRealDrawCount !== existingCompletedCount) {
+            const latestResult = await c.env.DB.prepare(
+              "SELECT id FROM draw_results WHERE participation_round_id = ? AND draw_type = 'real' ORDER BY id DESC LIMIT 1"
+            )
+              .bind(latestRound.id)
+              .first<{ id: number }>();
+            return c.json(
+              {
+                error: 'Bu dönem için yeni bir çekiliş zaten gerçekleştirilmiş. Ekran güncellendi.',
+                code: 'DRAW_ALREADY_STARTED',
+                existing_result_id: latestResult?.id ?? null,
+              },
+              409
+            );
+          }
+
+          const eligibleRes = await c.env.DB.prepare(`
+            SELECT e.id, e.ticket_number_original, e.ticket_number_normalized, e.participant_name
+            FROM draw_entries e
+            WHERE e.participation_round_id = ?
+              AND NOT EXISTS (
+                SELECT 1 FROM draw_results dr
+                WHERE dr.participation_round_id = e.participation_round_id
+                  AND dr.draw_type = 'real'
+                  AND dr.draw_status = 'completed'
+                  AND dr.winning_entry_id = e.id
+              )
+            ORDER BY e.id ASC
+          `)
+            .bind(latestRound.id)
+            .all<Pick<DrawEntry, 'id' | 'ticket_number_original' | 'ticket_number_normalized' | 'participant_name'>>();
+
+          const eligibleEntries = eligibleRes.results || [];
+          if (eligibleEntries.length === 0) {
+            return c.json(
+              {
+                error: 'Bu katılım dönemindeki tüm biletler zaten kazandı. Yeni çekiliş için yeni katılım dönemi başlatın.',
+                code: 'NO_ELIGIBLE_ENTRIES',
+              },
+              400
+            );
+          }
+
+          const participantCount = eligibleEntries.length;
+          const poolHash = await computePoolHash(eligibleEntries);
+          const winnerIndex = secureRandomIndex(participantCount);
+          const winner = eligibleEntries[winnerIndex];
+          const wheelTickets = buildWheelTicketList(
+            eligibleEntries.map((e) => e.ticket_number_original),
+            winner.ticket_number_original,
+            36
+          );
+
+          let repeatBatchRes: D1Result[];
+          try {
+            repeatBatchRes = await c.env.DB.batch([
+              c.env.DB.prepare(`
+                INSERT INTO draw_results (
+                  session_id,
+                  participation_round_id,
+                  draw_number,
+                  draw_type,
+                  draw_status,
+                  winning_entry_id,
+                  winning_ticket_number,
+                  winning_ticket_normalized,
+                  winning_participant_name,
+                  participant_count,
+                  participant_pool_hash,
+                  wheel_tickets_json,
+                  created_by_admin_id,
+                  created_by_admin_username
+                )
+                SELECT
+                  ?,
+                  ?,
+                  (SELECT COALESCE(MAX(dr2.draw_number), 0) + 1 FROM draw_results dr2 WHERE dr2.session_id = ?),
+                  'real',
+                  'completed',
+                  ?,
+                  ?,
+                  ?,
+                  ?,
+                  ?,
+                  ?,
+                  ?,
+                  ?,
+                  ?
+                WHERE EXISTS (
+                  SELECT 1 FROM draw_rounds r
+                  INNER JOIN draw_sessions s ON s.id = r.session_id
+                  WHERE r.id = ?
+                    AND r.session_id = ?
+                    AND r.status = 'completed'
+                    AND s.is_active = 1
+                    AND s.deleted_at IS NULL
+                )
+                AND (
+                  SELECT COUNT(*) FROM draw_results dr_cnt
+                  WHERE dr_cnt.participation_round_id = ?
+                    AND dr_cnt.draw_type = 'real'
+                    AND dr_cnt.draw_status = 'completed'
+                ) = ?
+                AND NOT EXISTS (
+                  SELECT 1 FROM draw_results dr_dup
+                  WHERE dr_dup.participation_round_id = ?
+                    AND dr_dup.draw_type = 'real'
+                    AND dr_dup.draw_status = 'completed'
+                    AND dr_dup.winning_entry_id = ?
+                )
+              `).bind(
+                sessionId,
+                latestRound.id,
+                sessionId,
+                winner.id,
+                winner.ticket_number_original,
+                winner.ticket_number_normalized,
+                winner.participant_name,
+                participantCount,
+                poolHash,
+                JSON.stringify(wheelTickets),
+                actor.id,
+                actor.username,
+                latestRound.id,
+                sessionId,
+                latestRound.id,
+                existingCompletedCount,
+                latestRound.id,
+                winner.id
+              ),
+              c.env.DB.prepare(`
+                INSERT INTO draw_audit_logs (
+                  session_id, participation_round_id, draw_result_id, action, details_json, admin_id, admin_username
+                )
+                SELECT
+                  dr.session_id,
+                  dr.participation_round_id,
+                  dr.id,
+                  'draw_completed',
+                  json_object(
+                    'draw_number', dr.draw_number,
+                    'round_number', ?,
+                    'winning_ticket_number', dr.winning_ticket_number,
+                    'participant_count', dr.participant_count,
+                    'participant_pool_hash', dr.participant_pool_hash,
+                    'repeat_draw_on_locked_round', 1
+                  ),
+                  ?,
+                  ?
+                FROM (
+                  SELECT * FROM draw_results
+                  WHERE participation_round_id = ?
+                    AND draw_type = 'real'
+                    AND draw_status = 'completed'
+                    AND winning_entry_id = ?
+                  ORDER BY id DESC
+                  LIMIT 1
+                ) dr
+                WHERE NOT EXISTS (
+                  SELECT 1 FROM draw_audit_logs al
+                  WHERE al.draw_result_id = dr.id AND al.action = 'draw_completed'
+                )
+              `).bind(latestRound.round_number, actor.id, actor.username, latestRound.id, winner.id),
+            ]);
+          } catch (err: any) {
+            const msg = String(err?.message || err || '');
+            if (msg.includes('UNIQUE') || msg.includes('unique')) {
+              const latestOnRace = await c.env.DB.prepare(
+                "SELECT id FROM draw_results WHERE participation_round_id = ? AND draw_type = 'real' ORDER BY id DESC LIMIT 1"
+              )
+                .bind(latestRound.id)
+                .first<{ id: number }>();
+              return c.json(
+                {
+                  error: 'Eş zamanlı çekiliş isteği tespit edildi. Lütfen ekranı kontrol edin.',
+                  code: 'DRAW_ALREADY_STARTED',
+                  existing_result_id: latestOnRace?.id ?? null,
+                },
+                409
+              );
+            }
+            return c.json(
+              {
+                error: 'Çekiliş kaydedilirken veritabanı hatası oluştu. Lütfen tekrar deneyin.',
+                code: 'DRAW_DB_ERROR',
+              },
+              500
+            );
+          }
+
+          if ((repeatBatchRes[0]?.meta?.changes ?? 0) === 1) {
+            const savedResult = await c.env.DB.prepare(`
+              SELECT id, draw_number
+              FROM draw_results
+              WHERE participation_round_id = ?
+                AND draw_type = 'real'
+                AND winning_entry_id = ?
+              ORDER BY id DESC
+              LIMIT 1
+            `)
+              .bind(latestRound.id, winner.id)
+              .first<{ id: number; draw_number: number }>();
+
+            const resultId = savedResult?.id ?? Number(repeatBatchRes[0].meta.last_row_id);
+            const drawNumber = savedResult?.draw_number ?? existingCompletedCount + 1;
+
+            return c.json({
+              ok: true,
+              stage: {
+                id: resultId,
+                session_id: sessionId,
+                session_name: liveSession.name,
+                participation_round_id: latestRound.id,
+                round_number: latestRound.round_number,
+                draw_number: drawNumber,
+                draw_type: 'real',
+                draw_status: 'completed',
+                winning_ticket_number: winner.ticket_number_original,
+                participant_count: participantCount,
+                participant_pool_hash: poolHash,
+                wheel_tickets: wheelTickets,
+              },
+            });
+          }
+
+          const latestAfterContention = await c.env.DB.prepare(
+            "SELECT id FROM draw_results WHERE participation_round_id = ? AND draw_type = 'real' ORDER BY id DESC LIMIT 1"
+          )
+            .bind(latestRound.id)
+            .first<{ id: number }>();
+
+          return c.json(
+            {
+              error: 'Bu dönem için eş zamanlı bir çekiliş zaten başlatıldı. Lütfen ekranı kontrol edin.',
+              code: 'DRAW_ALREADY_STARTED',
+              existing_result_id: latestAfterContention?.id ?? null,
+            },
+            409
+          );
+        }
+
         if (latestRound) {
           const existingResult = await c.env.DB.prepare(
-            "SELECT id FROM draw_results WHERE participation_round_id = ? AND draw_type = 'real' LIMIT 1"
+            "SELECT id FROM draw_results WHERE participation_round_id = ? AND draw_type = 'real' ORDER BY id DESC LIMIT 1"
           )
             .bind(latestRound.id)
             .first<{ id: number }>();
@@ -1232,12 +1573,28 @@ drawRoutes.post('/admin/sessions/:id/draw', async (c) => {
     return c.json({ error: 'Test çekilişi için katılım dönemi bulunamadı.' }, 404);
   }
 
-  const entriesRes = await c.env.DB.prepare(`
-    SELECT id, ticket_number_original, ticket_number_normalized, participant_name
-    FROM draw_entries
-    WHERE participation_round_id = ?
-    ORDER BY id ASC
-  `)
+  const entriesRes = await c.env.DB.prepare(
+    targetRound.status === 'completed'
+      ? `
+        SELECT e.id, e.ticket_number_original, e.ticket_number_normalized, e.participant_name
+        FROM draw_entries e
+        WHERE e.participation_round_id = ?
+          AND NOT EXISTS (
+            SELECT 1 FROM draw_results dr
+            WHERE dr.participation_round_id = e.participation_round_id
+              AND dr.draw_type = 'real'
+              AND dr.draw_status = 'completed'
+              AND dr.winning_entry_id = e.id
+          )
+        ORDER BY e.id ASC
+      `
+      : `
+        SELECT id, ticket_number_original, ticket_number_normalized, participant_name
+        FROM draw_entries
+        WHERE participation_round_id = ?
+        ORDER BY id ASC
+      `
+  )
     .bind(targetRound.id)
     .all<Pick<DrawEntry, 'id' | 'ticket_number_original' | 'ticket_number_normalized' | 'participant_name'>>();
 
@@ -1245,8 +1602,11 @@ drawRoutes.post('/admin/sessions/:id/draw', async (c) => {
   if (entries.length === 0) {
     return c.json(
       {
-        error: 'Test çekilişi için havuzda en az 1 katılımcı bulunmalıdır.',
-        code: 'EMPTY_POOL',
+        error:
+          targetRound.status === 'completed'
+            ? 'Test çekilişi için kalan uygun bilet bulunmuyor.'
+            : 'Test çekilişi için havuzda en az 1 katılımcı bulunmalıdır.',
+        code: targetRound.status === 'completed' ? 'NO_ELIGIBLE_ENTRIES' : 'EMPTY_POOL',
       },
       400
     );

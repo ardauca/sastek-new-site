@@ -120,6 +120,7 @@ function createFullSastekTestEnv() {
   const migrateV5 = fs.readFileSync(path.join(BACKEND_ROOT, 'migrate_v5.sql'), 'utf8');
   const migrateV9 = fs.readFileSync(path.join(BACKEND_ROOT, 'migrate_v9.sql'), 'utf8');
   const migrateV10 = fs.readFileSync(path.join(BACKEND_ROOT, 'migrate_v10.sql'), 'utf8');
+  const migrateV11 = fs.readFileSync(path.join(BACKEND_ROOT, 'migrate_v11.sql'), 'utf8');
 
   db.execSql(baseSchema);
   db.execSql(migrateV4);
@@ -134,9 +135,10 @@ function createFullSastekTestEnv() {
       VALUES (1, 'cekilis', 'https://cekilis.sastek.org', 'SASTEK Etkinlik Çekilişi', 1, 1);
   `);
 
-  // Apply the V9 & V10 Draw Module migrations
+  // Apply the V9, V10 & V11 Draw Module migrations
   db.execSql(migrateV9);
   db.execSql(migrateV10);
+  db.execSql(migrateV11);
 
   const env = {
     DB: db,
@@ -1735,4 +1737,130 @@ test('Revision: Developer PIN endpoint validates inputs (400), verifies Worker s
   });
   assert.equal(locked.status, 429);
   assert.equal((await locked.json()).code, 'PIN_RATE_LIMITED');
+});
+
+test('Multi-Draw: Locked round supports multiple real draws, excludes prior winners, keeps QR closed, prevents concurrent double-draws, stops at 0 remaining, and leaks zero names', async () => {
+  const { env, executionCtx } = createFullSastekTestEnv();
+  const cookie = await setupAndLoginAdmin(env, executionCtx);
+
+  const s1 = await (
+    await callWorker(env, executionCtx, '/api/draw/admin/sessions', {
+      method: 'POST',
+      cookie,
+      body: { name: 'Çoklu Hediye Oturumu', activate: true },
+    })
+  ).json();
+  assert.equal(s1.ok, true);
+
+  // Register 3 distinct tickets
+  const participants = [
+    { ticket: '00101', name: 'Deniz Arslan' },
+    { ticket: '00102', name: 'Zeynep Koç' },
+    { ticket: '00103', name: 'Mert Şahin' },
+  ];
+  for (const [idx, p] of participants.entries()) {
+    const reg = await callWorker(env, executionCtx, '/api/draw/entries', {
+      method: 'POST',
+      headers: { 'CF-Connecting-IP': `10.98.0.${idx + 1}`, 'User-Agent': `MultiPhone-${idx}` },
+      body: { ticket_number: p.ticket, participant_name: p.name },
+    });
+    assert.equal(reg.status, 201);
+  }
+
+  // 1. First real draw locks the round (QR closed)
+  const d1Res = await callWorker(env, executionCtx, `/api/draw/admin/sessions/${s1.session_id}/draw`, {
+    method: 'POST',
+    cookie,
+    body: { draw_type: 'real', round_id: s1.round_id },
+  });
+  assert.equal(d1Res.status, 200);
+  const d1 = await d1Res.json();
+  assert.equal(d1.stage.participant_count, 3);
+  assert.equal(d1.stage.draw_number, 1);
+
+  // 2. New QR participation MUST stay closed after 1st draw
+  const lateQr = await callWorker(env, executionCtx, '/api/draw/entries', {
+    method: 'POST',
+    headers: { 'CF-Connecting-IP': '10.98.0.99', 'User-Agent': 'LatePhone' },
+    body: { ticket_number: '00104', participant_name: 'Geç Katılımcı' },
+  });
+  assert.equal(lateQr.status, 409);
+
+  // 3. Accidental repeat WITHOUT allow_repeat: true MUST still return 409
+  const accidentalRepeat = await callWorker(env, executionCtx, `/api/draw/admin/sessions/${s1.session_id}/draw`, {
+    method: 'POST',
+    cookie,
+    body: { draw_type: 'real', round_id: s1.round_id },
+  });
+  assert.equal(accidentalRepeat.status, 409);
+
+  // 4. Intentional 2nd draw on locked round excludes Winner #1
+  const d2Res = await callWorker(env, executionCtx, `/api/draw/admin/sessions/${s1.session_id}/draw`, {
+    method: 'POST',
+    cookie,
+    body: { draw_type: 'real', round_id: s1.round_id, allow_repeat: true, expected_real_draw_count: 1 },
+  });
+  assert.equal(d2Res.status, 200);
+  const d2 = await d2Res.json();
+  assert.equal(d2.stage.participant_count, 2);
+  assert.equal(d2.stage.draw_number, 2);
+  assert.notEqual(d2.stage.winning_ticket_number, d1.stage.winning_ticket_number);
+  assert.equal(d2.stage.wheel_tickets.includes(d1.stage.winning_ticket_number), false);
+
+  // 5. Concurrent double-click for 3rd draw -> strictly one 200 and one 409
+  const [cA, cB] = await Promise.all([
+    callWorker(env, executionCtx, `/api/draw/admin/sessions/${s1.session_id}/draw`, {
+      method: 'POST',
+      cookie,
+      body: { draw_type: 'real', round_id: s1.round_id, allow_repeat: true, expected_real_draw_count: 2 },
+    }),
+    callWorker(env, executionCtx, `/api/draw/admin/sessions/${s1.session_id}/draw`, {
+      method: 'POST',
+      cookie,
+      body: { draw_type: 'real', round_id: s1.round_id, allow_repeat: true, expected_real_draw_count: 2 },
+    }),
+  ]);
+  assert.deepEqual([cA.status, cB.status].sort(), [200, 409]);
+  const d3 = await (cA.status === 200 ? cA : cB).json();
+  assert.equal(d3.stage.participant_count, 1);
+  assert.equal(d3.stage.draw_number, 3);
+
+  // All 3 winners MUST be strictly unique tickets
+  const winnerSet = new Set([
+    d1.stage.winning_ticket_number,
+    d2.stage.winning_ticket_number,
+    d3.stage.winning_ticket_number,
+  ]);
+  assert.equal(winnerSet.size, 3);
+
+  // 6. 4th draw when 0 eligible tickets remain -> 400 NO_ELIGIBLE_ENTRIES
+  const d4Res = await callWorker(env, executionCtx, `/api/draw/admin/sessions/${s1.session_id}/draw`, {
+    method: 'POST',
+    cookie,
+    body: { draw_type: 'real', round_id: s1.round_id, allow_repeat: true, expected_real_draw_count: 3 },
+  });
+  assert.equal(d4Res.status, 400);
+  assert.equal((await d4Res.json()).code, 'NO_ELIGIBLE_ENTRIES');
+
+  // 7. Presentation API returns 1 session (no duplicate join rows), 3 anonymous winners, 0 remaining, ZERO names
+  const presRes = await callWorker(env, executionCtx, '/api/draw/admin/presentation', { cookie });
+  assert.equal(presRes.status, 200);
+  const presRaw = await presRes.text();
+  const pres = JSON.parse(presRaw);
+  assert.equal(pres.sessions.length, 1);
+  assert.equal(pres.active_session.current_round_completed_real_draws, 3);
+  assert.equal(pres.active_session.current_round_remaining_eligible, 0);
+  assert.equal(pres.active_session.completed_round_winners.length, 3);
+  for (const forbidden of ['Deniz', 'Arslan', 'Zeynep', 'Koç', 'Mert', 'Şahin', 'participant_name']) {
+    assert.equal(presRaw.includes(forbidden), false, `Presentation payload must not leak "${forbidden}"`);
+  }
+
+  // 8. Session detail returns remaining_eligible_count=0 and all 3 won_entry_ids
+  const detail = await (
+    await callWorker(env, executionCtx, `/api/draw/admin/sessions/${s1.session_id}`, { cookie })
+  ).json();
+  assert.equal(detail.remaining_eligible_count, 0);
+  assert.equal(detail.completed_real_draws_in_round, 3);
+  assert.equal(detail.won_entry_ids.length, 3);
+  assert.equal(detail.selected_round_real_draws.length, 3);
 });

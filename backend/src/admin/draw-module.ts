@@ -770,7 +770,7 @@ export const drawAdminModals = `
     <div style="background:rgba(255,255,255,.03);border:1px solid var(--border);border-radius:8px;padding:12px 14px;margin-bottom:14px;font-size:.78rem;line-height:1.65;">
       <div>• Katılım Dönemi: <b id="drawConfirmRoundLabel">—</b></div>
       <div>• Havuzdaki Bilet Sayısı: <b id="drawConfirmCountLabel" style="color:var(--signal);">0</b></div>
-      <div style="color:var(--warn);margin-top:6px;">⚠️ Çekiliş başladığı anda bu katılım dönemi otomatik kapanır, yeni kayıt alınmaz ve sunucu tarafında kalıcı kazanan belirlenir.</div>
+      <div id="drawConfirmWarningNote" style="color:var(--warn);margin-top:6px;">⚠️ Çekiliş başladığı anda bu katılım dönemi otomatik kapanır, yeni kayıt alınmaz ve sunucu tarafında kalıcı kazanan belirlenir.</div>
     </div>
     <div class="modal-actions">
       <button class="btn-ghost" onclick="closeModal('drawConfirmStartModal')">Vazgeç</button>
@@ -1245,11 +1245,25 @@ async function loadDrawSessionDetail(sessionId, roundId = null, silent = false) 
 }
 
 function renderDrawSessionDetail(data) {
-  const { session, rounds, selected_round, total_entries_in_round, entries, selected_round_real_draw, session_draws } = data;
+  const {
+    session,
+    rounds,
+    selected_round,
+    total_entries_in_round,
+    remaining_eligible_count,
+    completed_real_draws_in_round,
+    won_entry_ids,
+    entries,
+    selected_round_real_draw,
+    session_draws,
+  } = data;
   const isActive = Number(session.is_active) === 1;
   const latestRoundId = rounds[0]?.id;
   const isViewingLatestRound = !selected_round || selected_round.id === latestRoundId;
   const roundStatus = selected_round?.status || 'open';
+  const remainingCount = Number(remaining_eligible_count ?? total_entries_in_round ?? 0);
+  const completedCount = Number(completed_real_draws_in_round ?? 0);
+  const wonEntrySet = new Set((won_entry_ids || []).map(Number));
 
   document.getElementById('drawDetailSessionName').textContent = session.name;
 
@@ -1273,7 +1287,9 @@ function renderDrawSessionDetail(data) {
       ? 'QR okutan katılımcılar şu anda bu oturuma kaydediliyor. Çekilişi başlattığınız anda katılım otomatik sona erer.'
       : !isActive
       ? 'Bu oturum şu anda aktif değil; yeni QR kayıtları almıyor.'
-      : 'Bu katılım dönemi tamamlanmıştır; yeni çekiliş için sıfırlama veya yeni katılım dönemi başlatabilirsiniz.';
+      : remainingCount > 0
+      ? \`Katılım kilitli (QR kapalı). Mevcut havuzda kalan \${remainingCount} bilet üzerinden yeni hediye çekilişi yapabilir veya boş yeni dönem açabilirsiniz.\`
+      : 'Bu katılım dönemindeki tüm biletler çekildi. Yeni katılımcılar için boş yeni katılım dönemi başlatabilirsiniz.';
 
   // Round selector
   const roundSel = document.getElementById('drawRoundSelector');
@@ -1289,7 +1305,10 @@ function renderDrawSessionDetail(data) {
   document.getElementById('drawKpiRoundNum').textContent = selected_round
     ? \`\${selected_round.round_number}. Dönem\`
     : '—';
-  document.getElementById('drawKpiEntryCount').textContent = String(total_entries_in_round || 0);
+  document.getElementById('drawKpiEntryCount').textContent =
+    roundStatus === 'completed' && completedCount > 0
+      ? \`\${total_entries_in_round || 0} (Kalan: \${remainingCount})\`
+      : String(total_entries_in_round || 0);
 
   // Result banner if real draw exists on selected round
   const resultBanner = document.getElementById('drawRoundResultBanner');
@@ -1355,16 +1374,36 @@ function renderDrawSessionDetail(data) {
       \`;
     }
   } else {
-    hintEl.textContent = 'Bu katılım dönemi tamamlandı. Önceki sonucu koruyarak yeni boş katılım dönemi başlatabilirsiniz.';
-    btnsEl.innerHTML = \`
-      <button class="btn btn-primary" onclick="startFreshRoundKeepWinner(\${session.id})">➕ Yeni Boş Katılım Dönemi Başlat</button>
-    \`;
-    if (selected_round_real_draw && selected_round_real_draw.draw_status !== 'canceled' && secPanel && secBtns) {
+    const canRepeatDraw = roundStatus === 'completed' && remainingCount > 0;
+    hintEl.textContent = canRepeatDraw
+      ? \`Bu dönemden \${completedCount} çekiliş yapıldı. Önceki kazananlar hariç kalan \${remainingCount} bilet ile yeni hediye çekilişi yapabilirsiniz.\`
+      : 'Bu katılım dönemi tamamlandı. Önceki sonuçları koruyarak yeni boş katılım dönemi başlatabilirsiniz.';
+    btnsEl.innerHTML = canRepeatDraw
+      ? \`
+        <button class="btn btn-primary" onclick="openStartRealDrawModal()">🎯 Aynı Havuzdan Yeni Çekiliş Yap (Kalan: \${remainingCount})</button>
+        <button class="btn btn-secondary" onclick="startFreshRoundKeepWinner(\${session.id})">➕ Yeni Boş Katılım Dönemi</button>
+      \`
+      : \`
+        <button class="btn btn-primary" onclick="startFreshRoundKeepWinner(\${session.id})">➕ Yeni Boş Katılım Dönemi Başlat</button>
+      \`;
+    const hasResettableDraw = selected_round_real_draw && selected_round_real_draw.draw_status !== 'canceled';
+    if ((canRepeatDraw || hasResettableDraw) && secPanel && secBtns) {
       secPanel.style.display = 'block';
-      if (secSummary) secSummary.textContent = '🔄 Diğer İşlemler — Çekilişi İptal Et / Sıfırla';
-      if (secHint) secHint.textContent = 'Önceki sonuç geçmiş defterinde "İptal Edildi" olarak korunur ve boş yeni dönem açılır.';
+      if (secSummary) {
+        secSummary.textContent = canRepeatDraw && hasResettableDraw
+          ? '⚙️ Diğer İşlemler — Test Çekilişi / İptal & Sıfırlama'
+          : hasResettableDraw
+          ? '🔄 Diğer İşlemler — Çekilişi İptal Et / Sıfırla'
+          : '🧪 Diğer İşlemler — Test Çekilişi';
+      }
+      if (secHint) {
+        secHint.textContent = hasResettableDraw
+          ? 'Önceki sonuç geçmiş defterinde "İptal Edildi" olarak korunur ve boş yeni dönem açılır.'
+          : 'Kalan havuzu etkilemeden prova çarkı döndürebilirsiniz.';
+      }
       secBtns.innerHTML = \`
-        <button class="btn btn-danger" onclick="openDrawResetModal(\${selected_round_real_draw.id})">🔄 Çekilişi İptal Et / Sıfırla</button>
+        \${canRepeatDraw ? \`<button class="btn btn-secondary" onclick="executeDrawNow('test')">🧪 Test Çekilişi Yap</button>\` : ''}
+        \${hasResettableDraw ? \`<button class="btn btn-danger" onclick="openDrawResetModal(\${selected_round_real_draw.id})">🔄 Çekilişi İptal Et / Sıfırla</button>\` : ''}
       \`;
     }
   }
@@ -1377,14 +1416,20 @@ function renderDrawSessionDetail(data) {
   if (!entries || !entries.length) {
     entriesBody.innerHTML = '<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:32px 0;font-size:.82rem;">Bu dönemde gösterilecek katılımcı kaydı bulunmuyor.</td></tr>';
   } else {
-    entriesBody.innerHTML = entries.map((e, idx) => \`
+    entriesBody.innerHTML = entries.map((e, idx) => {
+      const hasWon = wonEntrySet.has(Number(e.id));
+      return \`
       <tr>
         <td style="color:var(--muted);font-size:.73rem;">\${entries.length - idx}</td>
-        <td><span class="ticket-mono">\${escapeHtml(e.ticket_number_original)}</span></td>
+        <td>
+          <span class="ticket-mono">\${escapeHtml(e.ticket_number_original)}</span>
+          \${hasWon ? ' <span class="badge badge-gold" style="margin-left:6px;">🏆 Kazandı</span>' : ''}
+        </td>
         <td><b>\${formatMaskedName(e.participant_name)}</b></td>
         <td style="font-size:.74rem;color:var(--muted);">\${formatTrDateTime(e.created_at)}</td>
       </tr>
-    \`).join('');
+    \`;
+    }).join('');
   }
 
   // Session draws history table
@@ -1422,14 +1467,30 @@ function selectLatestRound() {
 
 function openStartRealDrawModal() {
   if (!currentDrawDetailData?.session || !currentDrawDetailData?.selected_round) return;
-  const count = currentDrawDetailData.total_entries_in_round || 0;
+  const isRepeat = currentDrawDetailData.selected_round.status === 'completed';
+  const count = isRepeat
+    ? Number(currentDrawDetailData.remaining_eligible_count ?? 0)
+    : Number(currentDrawDetailData.total_entries_in_round || 0);
   if (count <= 0) {
-    toast('Katılımcı havuzu boşken çekiliş başlatılamaz', 'error');
+    toast(
+      isRepeat
+        ? 'Bu dönemdeki tüm biletler zaten kazandı'
+        : 'Katılımcı havuzu boşken çekiliş başlatılamaz',
+      'error'
+    );
     return;
   }
   document.getElementById('drawConfirmSessionLabel').textContent = currentDrawDetailData.session.name;
   document.getElementById('drawConfirmRoundLabel').textContent = currentDrawDetailData.selected_round.round_number + '. Katılım Dönemi';
-  document.getElementById('drawConfirmCountLabel').textContent = count + ' geçerli bilet';
+  document.getElementById('drawConfirmCountLabel').textContent = isRepeat
+    ? count + ' kalan geçerli bilet'
+    : count + ' geçerli bilet';
+  const warnEl = document.getElementById('drawConfirmWarningNote');
+  if (warnEl) {
+    warnEl.textContent = isRepeat
+      ? '⚠️ Önceki çekilişlerde kazanan biletler hariç tutularak mevcut kilitli havuzdan yeni bir kazanan belirlenecektir.'
+      : '⚠️ Çekiliş başladığı anda bu katılım dönemi otomatik kapanır, yeni kayıt alınmaz ve sunucu tarafında kalıcı kazanan belirlenir.';
+  }
   openModal('drawConfirmStartModal');
 }
 
@@ -1442,11 +1503,17 @@ async function executeDrawNow(drawType) {
 
   try {
     const roundId = currentDrawDetailData?.selected_round?.id ?? null;
+    const isRepeat = drawType === 'real' && currentDrawDetailData?.selected_round?.status === 'completed';
+    const payload = { draw_type: drawType, round_id: roundId };
+    if (isRepeat) {
+      payload.allow_repeat = true;
+      payload.expected_real_draw_count = Number(currentDrawDetailData?.completed_real_draws_in_round ?? 0);
+    }
     const r = await fetch(\`/api/draw/admin/sessions/\${currentDrawSessionId}/draw\`, {
       method: 'POST',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ draw_type: drawType, round_id: roundId })
+      body: JSON.stringify(payload)
     });
     const data = await r.json().catch(() => ({}));
     closeModal('drawConfirmStartModal');
