@@ -194,8 +194,15 @@ const desc  = locale === 'tr' ? 'Öğrencilerin teknolojiyle buluşmasına katk�
               let logo = sponsor.logo_url || '';
               if (logo.startsWith('/images/')) logo = 'https://sastek.org' + logo;
               const imgHtml = `<img src="${escapeHtml(logo)}" alt="${escapeHtml(sponsor.name)} logo" loading="lazy" />`;
-              if (sponsor.website) {
-                return `<a href="${escapeHtml(sponsor.website)}" target="_blank" rel="noopener noreferrer" class="sponsor-link-box" title="${escapeHtml(sponsor.name)}">${imgHtml}</a>`;
+              const safeSite = (() => {
+                if (typeof sponsor.website !== 'string') return '#';
+                const c = sponsor.website.trim().replace(/[\u0000-\u001F\u007F]+/g, '');
+                if (!c || c.startsWith('//') || c.startsWith('/\\') || c.startsWith('\\')) return '#';
+                const l = c.toLowerCase();
+                return (l.startsWith('https://') || l.startsWith('http://')) ? c : '#';
+              })();
+              if (safeSite !== '#') {
+                return `<a href="${escapeHtml(safeSite)}" target="_blank" rel="noopener noreferrer" class="sponsor-link-box" title="${escapeHtml(sponsor.name)}">${imgHtml}</a>`;
               }
               return `<div class="sponsor-link-box" title="${escapeHtml(sponsor.name)}">${imgHtml}</div>`;
             }).join('')}

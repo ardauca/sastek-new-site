@@ -359,8 +359,19 @@ const labels = locale === 'tr' ? {
     });
   }
 
+  function safeHref(raw: unknown): string {
+    if (typeof raw !== 'string') return '#';
+    const cleaned = raw.trim().replace(/[\u0000-\u001F\u007F]+/g, '');
+    if (!cleaned || cleaned.startsWith('//') || cleaned.startsWith('/\\') || cleaned.startsWith('\\')) return '#';
+    if (cleaned.startsWith('/')) return cleaned;
+    const lower = cleaned.toLowerCase();
+    if (lower.startsWith('https://') || lower.startsWith('http://') || lower.startsWith('mailto:') || lower.startsWith('tel:')) return cleaned;
+    return '#';
+  }
+
   function popupHtml(partner: any) {
-    const mapsButton = partner.mapUrl ? `<a class="popup-map-link" href="${escapeHtml(partner.mapUrl)}" target="_blank" rel="noopener">${escapeHtml(labels.openMaps || 'Open in Maps')}</a>` : '';
+    const safeMapUrl = partner.mapUrl ? safeHref(partner.mapUrl) : '#';
+    const mapsButton = safeMapUrl !== '#' ? `<a class="popup-map-link" href="${escapeHtml(safeMapUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(labels.openMaps || 'Open in Maps')}</a>` : '';
     const location = partner.location ? `<p class="popup-location">⌖ ${escapeHtml(partner.location)}</p>` : '';
     const hasLogo = Boolean(partner.logo && String(partner.logo).trim());
     const logoNode = hasLogo

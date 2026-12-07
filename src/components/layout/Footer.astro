@@ -88,8 +88,17 @@ const activeSocials = rawSocials.filter((item) => (item.is_active === 1 || item.
       const socials = await res.json();
       if (!Array.isArray(socials) || socials.length === 0) return;
 
+      const safeHref = (raw: unknown): string => {
+        if (typeof raw !== 'string') return '#';
+        const cleaned = raw.trim().replace(/[\u0000-\u001F\u007F]+/g, '');
+        if (!cleaned || cleaned.startsWith('//') || cleaned.startsWith('/\\') || cleaned.startsWith('\\')) return '#';
+        if (cleaned.startsWith('/')) return cleaned;
+        const lower = cleaned.toLowerCase();
+        return (lower.startsWith('https://') || lower.startsWith('http://') || lower.startsWith('mailto:') || lower.startsWith('tel:')) ? cleaned : '#';
+      };
+
       container.innerHTML = socials.map((s: any) => `
-        <a href="${escapeHtml(s.url)}" rel="noreferrer" target="_blank" aria-label="${escapeHtml(s.label)}">
+        <a href="${escapeHtml(safeHref(s.url))}" rel="noopener noreferrer" target="_blank" aria-label="${escapeHtml(s.label)}">
           ${getSocialIconSvg(s.icon || s.platform)}
           <span>${escapeHtml(s.label)}</span>
         </a>

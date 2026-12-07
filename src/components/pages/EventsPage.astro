@@ -84,7 +84,8 @@ const desc  = locale === 'tr' ? 'Teknik bilgi, sektör deneyimi ve güçlü bir 
         let image = e.image_url || '/images/events/coffeetalk.png';
         if (image.startsWith('/images/')) image = 'https://sastek.org' + image;
 
-        const href = pageLocale === 'tr' ? `/etkinlikler/${e.slug}` : `/en/events/${e.slug}`;
+        const safeSlug = encodeURIComponent(String(e.slug || ''));
+        const href = escapeHtml(pageLocale === 'tr' ? `/etkinlikler/${safeSlug}` : `/en/events/${safeSlug}`);
         const exploreText = pageLocale === 'tr' ? 'İncele' : 'Explore';
 
         return `<article class="event-card glass" data-filter-card data-category="${escapeHtml(categoryText.toLowerCase())}" data-search="${escapeHtml(titleText.toLowerCase())} ${escapeHtml(summaryText.toLowerCase())}">

@@ -12,29 +12,42 @@ import { settingRoutes } from './routes/settings';
 import { qrRoutes, qrPublicRoutes } from './routes/qr';
 import { drawRoutes } from './routes/draw';
 import { adminApp } from './routes/admin';
+import { ALLOWED_ADMIN_ORIGINS } from './lib/security';
 import type { Env } from './lib/types';
 
 const app = new Hono<{ Bindings: Env }>();
 
 // ── CORS ─────────────────────────────────────────────────────────────────────
-const ALLOWED_CORS_ORIGINS = new Set([
+// Public frontend origins do NOT receive credentialed CORS (they never use admin cookies).
+// Only admin origins receive credentials: true, and cookie-authenticated admin routes
+// additionally enforce strict Origin/Referer/Sec-Fetch-Site checks in requireAuth().
+const PUBLIC_CORS_ORIGINS = new Set([
   'https://sastek.org',
   'https://cekilis.sastek.org',
-  'https://admin.sastek.org',
   'http://localhost:4321',
-  'http://localhost:8787',
   'http://localhost:8788',
   'http://127.0.0.1:4321',
-  'http://127.0.0.1:8787',
   'http://127.0.0.1:8788',
   'http://cekilis.localhost:4321',
   'http://cekilis.localhost:8788',
 ]);
 
-app.use('*', cors({
-  origin: (origin) => (origin && ALLOWED_CORS_ORIGINS.has(origin) ? origin : null),
-  credentials: true,
-}));
+app.use('*', async (c, next) => {
+  const origin = c.req.header('Origin') || '';
+  if (ALLOWED_ADMIN_ORIGINS.has(origin)) {
+    return cors({
+      origin: () => origin,
+      credentials: true,
+    })(c, next);
+  }
+  if (PUBLIC_CORS_ORIGINS.has(origin)) {
+    return cors({
+      origin: () => origin,
+      credentials: false,
+    })(c, next);
+  }
+  await next();
+});
 
 // ── Public & Protected API ───────────────────────────────────────────────────
 app.route('/api/auth', authRoutes);

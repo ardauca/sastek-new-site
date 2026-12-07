@@ -1,8 +1,15 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
-import { getCookie } from 'hono/cookie';
+import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { requireAuth } from '../middleware/auth';
-import { verifyJwt } from '../lib/crypto';
+import type { DevModeTokenPayload } from '../middleware/auth';
+import { verifyJwt, signScopedJwt, verifyScopedJwt } from '../lib/crypto';
+import {
+  constantTimeEqualHex,
+  isRateLimited,
+  recordRateLimitFailure,
+  clearRateLimit,
+} from '../lib/security';
 import type { Env, DrawSession, DrawRound, DrawEntry, DrawResult } from '../lib/types';
 import {
   normalizeTicketNumber,
@@ -275,37 +282,20 @@ drawRoutes.post('/entries', async (c) => {
 });
 
 // ── Admin Protected Endpoints (/api/draw/admin/*) ────────────────────────────
+// Event Draw endpoints require primary admin auth_token + strict Origin/CSRF check
+// (Presentation Mode operates without Developer PIN; general admin CRUD requires scope: 'developer').
+drawRoutes.use('/admin', requireAuth({ scope: 'draw' }));
+drawRoutes.use('/admin/*', requireAuth({ scope: 'draw' }));
 
-const ALLOWED_ADMIN_ORIGINS = new Set([
-  'https://admin.sastek.org',
-  'http://localhost:8787',
-  'http://127.0.0.1:8787',
-]);
-
-drawRoutes.use('/admin/*', async (c, next) => {
-  const origin = c.req.header('Origin');
-  if (origin && !ALLOWED_ADMIN_ORIGINS.has(origin)) {
-    return c.json({ error: 'Bu işlem yalnızca yönetim paneli kaynağından gerçekleştirilebilir.' }, 403);
-  }
-  await next();
-});
-
-drawRoutes.use('/admin', requireAuth());
-drawRoutes.use('/admin/*', requireAuth());
-
-// Brute-force sliding window limiter for Developer Mode PIN verification (max 5 failed attempts / 60s)
-const devPinFailureBuckets = new Map<string, number[]>();
-
-function constantTimeEqualHex(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) {
-    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  }
-  return diff === 0;
-}
+const DEV_PIN_RATE_LIMIT = {
+  maxFailures: 5,
+  windowSeconds: 10 * 60,
+  lockSeconds: 60,
+};
+const DEV_MODE_TTL_SECONDS = 60 * 60 * 2; // 2 hours
 
 // POST /api/draw/admin/verify-dev-pin — Backend-verified Developer Mode PIN (Worker Secret DEVELOPER_PIN)
+// Issues a signed, D1-tracked, revocable HttpOnly dev_mode_token cookie enforced by requireAuth({ scope: 'developer' }).
 drawRoutes.post('/admin/verify-dev-pin', async (c) => {
   setNoStoreHeaders(c);
 
@@ -321,20 +311,19 @@ drawRoutes.post('/admin/verify-dev-pin', async (c) => {
   }
 
   const actor = await getAdminActor(c);
+  if (!actor.id) {
+    return c.json({ error: 'Unauthorized' }, 401);
+  }
+
   const rawIp =
     c.req.header('CF-Connecting-IP') ||
     c.req.header('X-Forwarded-For')?.split(',')[0]?.trim() ||
     'local';
   const salt = (c.env.JWT_SECRET || 'sastek-dev-pin').slice(0, 16);
-  const bucketKey = await sha256Hex(`devpin-rl:${salt}:${actor.id ?? 0}:${rawIp}`);
+  const bucketHash = (await sha256Hex(`devpin-rl:${salt}:${actor.id}:${rawIp}`)).slice(0, 32);
+  const bucketKey = `devpin:${bucketHash}`;
 
-  if (devPinFailureBuckets.size > 1000) devPinFailureBuckets.clear();
-  const now = Date.now();
-  const cutoff = now - 60_000;
-  const recentFailures = (devPinFailureBuckets.get(bucketKey) || []).filter((t) => t > cutoff);
-
-  if (recentFailures.length >= 5) {
-    devPinFailureBuckets.set(bucketKey, recentFailures);
+  if (await isRateLimited(c.env.DB, bucketKey)) {
     return c.json(
       {
         error: 'Çok fazla hatalı PIN denemesi yapıldı. Lütfen 1 dakika bekleyip tekrar deneyin.',
@@ -362,12 +351,59 @@ drawRoutes.post('/admin/verify-dev-pin', async (c) => {
   ]);
 
   if (!constantTimeEqualHex(submittedHash, expectedHash)) {
-    recentFailures.push(now);
-    devPinFailureBuckets.set(bucketKey, recentFailures);
+    await recordRateLimitFailure(c.env.DB, bucketKey, DEV_PIN_RATE_LIMIT);
     return c.json({ error: 'PIN hatalı.', code: 'INVALID_PIN' }, 401);
   }
 
-  devPinFailureBuckets.delete(bucketKey);
+  await clearRateLimit(c.env.DB, bucketKey);
+
+  // Issue server-tracked, revocable developer mode session cookie
+  const jti = crypto.randomUUID();
+  const expiresAt = Math.floor(Date.now() / 1000) + DEV_MODE_TTL_SECONDS;
+  await c.env.DB.prepare(
+    'INSERT INTO dev_sessions (jti, admin_id, expires_at) VALUES (?, ?, ?)'
+  )
+    .bind(jti, actor.id, expiresAt)
+    .run();
+
+  const devToken = await signScopedJwt(
+    { sub: actor.id, scope: 'developer', jti },
+    c.env.JWT_SECRET,
+    DEV_MODE_TTL_SECONDS
+  );
+
+  setCookie(c, 'dev_mode_token', devToken, {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'Strict',
+    maxAge: DEV_MODE_TTL_SECONDS,
+    path: '/',
+  });
+
+  return c.json({ ok: true });
+});
+
+// POST /api/draw/admin/exit-dev-mode — Server-side revoke dev_mode_token when returning to Presentation Mode
+drawRoutes.post('/admin/exit-dev-mode', async (c) => {
+  setNoStoreHeaders(c);
+
+  const devToken = getCookie(c, 'dev_mode_token');
+  if (devToken) {
+    const devPayload = await verifyScopedJwt<DevModeTokenPayload>(devToken, c.env.JWT_SECRET);
+    if (devPayload?.jti) {
+      await c.env.DB.prepare("UPDATE dev_sessions SET revoked_at = datetime('now') WHERE jti = ? AND revoked_at IS NULL")
+        .bind(devPayload.jti)
+        .run();
+    }
+  }
+
+  deleteCookie(c, 'dev_mode_token', {
+    path: '/',
+    httpOnly: true,
+    secure: true,
+    sameSite: 'Strict',
+  });
+
   return c.json({ ok: true });
 });
 
@@ -397,10 +433,10 @@ drawRoutes.get('/admin/presentation', async (c) => {
         WHERE e2.participation_round_id = lr.id
           AND NOT EXISTS (
             SELECT 1 FROM draw_results dr_win
-            WHERE dr_win.participation_round_id = lr.id
+            WHERE dr_win.session_id = s.id
               AND dr_win.draw_type = 'real'
               AND dr_win.draw_status = 'completed'
-              AND dr_win.winning_entry_id = e2.id
+              AND dr_win.winning_ticket_normalized = e2.ticket_number_normalized
           )
       ) AS current_round_remaining_eligible,
       dr.id AS current_round_real_draw_id,
@@ -869,14 +905,34 @@ drawRoutes.get('/admin/sessions/:id', async (c) => {
 
     selectedRoundRealDraws = roundRealDrawsRes.results || [];
     selectedRoundRealDraw = selectedRoundRealDraws[0] || null;
-    wonEntryIds = selectedRoundRealDraws
-      .filter((d) => d.draw_status === 'completed')
-      .map((d) => Number(d.winning_entry_id));
+
+    // Session-level winner exclusion: any ticket already won in THIS session is ineligible for remaining draws in this session
+    const sessionWinnersRes = await c.env.DB.prepare(`
+      SELECT winning_ticket_normalized
+      FROM draw_results
+      WHERE session_id = ? AND draw_type = 'real' AND draw_status = 'completed'
+    `)
+      .bind(sessionId)
+      .all<{ winning_ticket_normalized: string }>();
+
+    const sessionWonTicketSet = new Set(
+      (sessionWinnersRes.results || []).map((w) => String(w.winning_ticket_normalized))
+    );
+
+    const roundAllEntriesRes = await c.env.DB.prepare(
+      'SELECT id, ticket_number_normalized FROM draw_entries WHERE participation_round_id = ?'
+    )
+      .bind(selectedRound.id)
+      .all<{ id: number; ticket_number_normalized: string }>();
+
+    wonEntryIds = (roundAllEntriesRes.results || [])
+      .filter((e) => sessionWonTicketSet.has(String(e.ticket_number_normalized)))
+      .map((e) => Number(e.id));
   }
 
   const totalEntriesInRound = selectedRound?.entry_count ?? 0;
-  const completedRealDrawsInRound = wonEntryIds.length;
-  const remainingEligibleCount = Math.max(0, totalEntriesInRound - completedRealDrawsInRound);
+  const completedRealDrawsInRound = selectedRoundRealDraws.filter((d) => d.draw_status === 'completed').length;
+  const remainingEligibleCount = Math.max(0, totalEntriesInRound - wonEntryIds.length);
 
   const sessionDrawsRes = await c.env.DB.prepare(`
     SELECT
@@ -1054,10 +1110,10 @@ drawRoutes.post('/admin/sessions/:id/draw', async (c) => {
             WHERE e.participation_round_id = ?
               AND NOT EXISTS (
                 SELECT 1 FROM draw_results dr
-                WHERE dr.participation_round_id = e.participation_round_id
+                WHERE dr.session_id = e.session_id
                   AND dr.draw_type = 'real'
                   AND dr.draw_status = 'completed'
-                  AND dr.winning_entry_id = e.id
+                  AND dr.winning_ticket_normalized = e.ticket_number_normalized
               )
             ORDER BY e.id ASC
           `)
@@ -1137,10 +1193,10 @@ drawRoutes.post('/admin/sessions/:id/draw', async (c) => {
                 ) = ?
                 AND NOT EXISTS (
                   SELECT 1 FROM draw_results dr_dup
-                  WHERE dr_dup.participation_round_id = ?
+                  WHERE dr_dup.session_id = ?
                     AND dr_dup.draw_type = 'real'
                     AND dr_dup.draw_status = 'completed'
-                    AND dr_dup.winning_entry_id = ?
+                    AND dr_dup.winning_ticket_normalized = ?
                 )
               `).bind(
                 sessionId,
@@ -1159,8 +1215,8 @@ drawRoutes.post('/admin/sessions/:id/draw', async (c) => {
                 sessionId,
                 latestRound.id,
                 existingCompletedCount,
-                latestRound.id,
-                winner.id
+                sessionId,
+                winner.ticket_number_normalized
               ),
               c.env.DB.prepare(`
                 INSERT INTO draw_audit_logs (
@@ -1311,8 +1367,8 @@ drawRoutes.post('/admin/sessions/:id/draw', async (c) => {
         );
       }
 
-      // Read candidate pool snapshot deterministically
-      const entriesRes = await c.env.DB.prepare(`
+      // Read candidate pool snapshot deterministically (all entries for concurrency lock + session-level eligible pool)
+      const allRoundEntriesRes = await c.env.DB.prepare(`
         SELECT id, ticket_number_original, ticket_number_normalized, participant_name
         FROM draw_entries
         WHERE participation_round_id = ?
@@ -1321,8 +1377,8 @@ drawRoutes.post('/admin/sessions/:id/draw', async (c) => {
         .bind(openRound.id)
         .all<Pick<DrawEntry, 'id' | 'ticket_number_original' | 'ticket_number_normalized' | 'participant_name'>>();
 
-      const entries = entriesRes.results || [];
-      if (entries.length === 0) {
+      const allRoundEntries = allRoundEntriesRes.results || [];
+      if (allRoundEntries.length === 0) {
         return c.json(
           {
             error: 'Katılımcı havuzu boşken çekiliş başlatılamaz.',
@@ -1332,10 +1388,34 @@ drawRoutes.post('/admin/sessions/:id/draw', async (c) => {
         );
       }
 
-      const participantCount = entries.length;
-      const expectedMaxEntryId = entries[participantCount - 1].id;
+      const priorSessionWinnersRes = await c.env.DB.prepare(`
+        SELECT winning_ticket_normalized
+        FROM draw_results
+        WHERE session_id = ? AND draw_type = 'real' AND draw_status = 'completed'
+      `)
+        .bind(sessionId)
+        .all<{ winning_ticket_normalized: string }>();
 
-      // Precompute cryptographic pool hash & unbiased CSPRNG winner over this exact snapshot
+      const priorSessionWonSet = new Set(
+        (priorSessionWinnersRes.results || []).map((r) => String(r.winning_ticket_normalized))
+      );
+
+      const entries = allRoundEntries.filter((e) => !priorSessionWonSet.has(String(e.ticket_number_normalized)));
+      if (entries.length === 0) {
+        return c.json(
+          {
+            error: 'Bu oturumda uygun (daha önce kazanmamış) bilet bulunmuyor. Yeni oturum açarak devam edebilirsiniz.',
+            code: 'NO_ELIGIBLE_ENTRIES',
+          },
+          400
+        );
+      }
+
+      const totalRoundEntryCount = allRoundEntries.length;
+      const expectedMaxEntryId = allRoundEntries[totalRoundEntryCount - 1].id;
+      const participantCount = entries.length;
+
+      // Precompute cryptographic pool hash & unbiased CSPRNG winner over this exact eligible snapshot
       const poolHash = await computePoolHash(entries);
       const winnerIndex = secureRandomIndex(participantCount);
       const winner = entries[winnerIndex];
@@ -1361,15 +1441,18 @@ drawRoutes.post('/admin/sessions/:id/draw', async (c) => {
               AND (SELECT COUNT(*) FROM draw_entries e WHERE e.participation_round_id = ?) = ?
               AND COALESCE((SELECT MAX(e.id) FROM draw_entries e WHERE e.participation_round_id = ?), 0) = ?
               AND NOT EXISTS (SELECT 1 FROM draw_results dr WHERE dr.participation_round_id = ? AND dr.draw_type = 'real')
+              AND NOT EXISTS (SELECT 1 FROM draw_results dr_s WHERE dr_s.session_id = ? AND dr_s.draw_type = 'real' AND dr_s.draw_status = 'completed' AND dr_s.winning_ticket_normalized = ?)
           `).bind(
             openRound.id,
             sessionId,
             sessionId,
             openRound.id,
-            participantCount,
+            totalRoundEntryCount,
             openRound.id,
             expectedMaxEntryId,
-            openRound.id
+            openRound.id,
+            sessionId,
+            winner.ticket_number_normalized
           ),
           c.env.DB.prepare(`
             INSERT INTO draw_results (
@@ -1418,6 +1501,10 @@ drawRoutes.post('/admin/sessions/:id/draw', async (c) => {
               SELECT 1 FROM draw_results dr3
               WHERE dr3.participation_round_id = ? AND dr3.draw_type = 'real'
             )
+            AND NOT EXISTS (
+              SELECT 1 FROM draw_results dr4
+              WHERE dr4.session_id = ? AND dr4.draw_type = 'real' AND dr4.draw_status = 'completed' AND dr4.winning_ticket_normalized = ?
+            )
           `).bind(
             sessionId,
             openRound.id,
@@ -1434,10 +1521,12 @@ drawRoutes.post('/admin/sessions/:id/draw', async (c) => {
             openRound.id,
             sessionId,
             openRound.id,
-            participantCount,
+            totalRoundEntryCount,
             openRound.id,
             expectedMaxEntryId,
-            openRound.id
+            openRound.id,
+            sessionId,
+            winner.ticket_number_normalized
           ),
           c.env.DB.prepare(`
             INSERT INTO draw_audit_logs (
@@ -1573,28 +1662,19 @@ drawRoutes.post('/admin/sessions/:id/draw', async (c) => {
     return c.json({ error: 'Test çekilişi için katılım dönemi bulunamadı.' }, 404);
   }
 
-  const entriesRes = await c.env.DB.prepare(
-    targetRound.status === 'completed'
-      ? `
-        SELECT e.id, e.ticket_number_original, e.ticket_number_normalized, e.participant_name
-        FROM draw_entries e
-        WHERE e.participation_round_id = ?
-          AND NOT EXISTS (
-            SELECT 1 FROM draw_results dr
-            WHERE dr.participation_round_id = e.participation_round_id
-              AND dr.draw_type = 'real'
-              AND dr.draw_status = 'completed'
-              AND dr.winning_entry_id = e.id
-          )
-        ORDER BY e.id ASC
-      `
-      : `
-        SELECT id, ticket_number_original, ticket_number_normalized, participant_name
-        FROM draw_entries
-        WHERE participation_round_id = ?
-        ORDER BY id ASC
-      `
-  )
+  const entriesRes = await c.env.DB.prepare(`
+    SELECT e.id, e.ticket_number_original, e.ticket_number_normalized, e.participant_name
+    FROM draw_entries e
+    WHERE e.participation_round_id = ?
+      AND NOT EXISTS (
+        SELECT 1 FROM draw_results dr
+        WHERE dr.session_id = e.session_id
+          AND dr.draw_type = 'real'
+          AND dr.draw_status = 'completed'
+          AND dr.winning_ticket_normalized = e.ticket_number_normalized
+      )
+    ORDER BY e.id ASC
+  `)
     .bind(targetRound.id)
     .all<Pick<DrawEntry, 'id' | 'ticket_number_original' | 'ticket_number_normalized' | 'participant_name'>>();
 
@@ -1947,7 +2027,8 @@ drawRoutes.post('/admin/sessions/:id/reset', async (c) => {
     );
   }
 
-  // 2. Mark the canceled draw's round (and any currently open round) as 'canceled' ONLY if session is not soft-deleted
+  // 2. Mark the canceled draw's round as 'canceled' ONLY if no other completed real draw remains in that round
+  //    (preserves 'completed' status for rounds that still hold earlier valid prize winners!)
   if (targetResult) {
     statements.push(
       c.env.DB.prepare(`
@@ -1956,6 +2037,12 @@ drawRoutes.post('/admin/sessions/:id/reset', async (c) => {
         WHERE id = ?
           AND session_id = ?
           AND EXISTS (SELECT 1 FROM draw_sessions s WHERE s.id = ? AND s.deleted_at IS NULL)
+          AND NOT EXISTS (
+            SELECT 1 FROM draw_results dr_alive
+            WHERE dr_alive.participation_round_id = draw_rounds.id
+              AND dr_alive.draw_type = 'real'
+              AND dr_alive.draw_status = 'completed'
+          )
       `).bind(targetResult.participation_round_id, sessionId, sessionId)
     );
   }

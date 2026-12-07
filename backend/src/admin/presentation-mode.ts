@@ -828,8 +828,13 @@ async function switchToDeveloperMode() {
 
 async function switchToPresentationMode(options = {}) {
   const skipLoad = Boolean(options.skipLoad);
+  const wasDeveloper = currentAdminMode === 'developer';
   currentAdminMode = 'presentation';
   presentationSubView = 'home';
+
+  if (wasDeveloper) {
+    fetch('/api/draw/admin/exit-dev-mode', { method: 'POST', credentials: 'include' }).catch(() => {});
+  }
 
   if (typeof clearDeveloperClientCaches === 'function') clearDeveloperClientCaches();
   closeDeveloperModeGateModal();

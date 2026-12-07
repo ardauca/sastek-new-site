@@ -1319,6 +1319,30 @@ async function checkAuth() {
 function openModal(id) { document.getElementById(id)?.classList.add('open'); }
 function closeModal(id) { document.getElementById(id)?.classList.remove('open'); }
 
+function safeHref(raw) {
+  if (typeof raw !== 'string') return '#';
+  const cleaned = raw.trim().replace(/[\\u0000-\\u001F\\u007F]+/g, '');
+  if (!cleaned || cleaned.startsWith('//') || cleaned.startsWith('/\\\\') || cleaned.startsWith('\\\\')) return '#';
+  if (cleaned.startsWith('/')) return cleaned;
+  const lower = cleaned.toLowerCase();
+  if (lower.startsWith('https://') || lower.startsWith('http://') || lower.startsWith('mailto:') || lower.startsWith('tel:')) {
+    return cleaned;
+  }
+  return '#';
+}
+
+function renderPreviewImg(container, rawUrl, altText) {
+  if (!container) return;
+  container.replaceChildren();
+  const safe = rawUrl ? safeHref(resolveImageUrl(rawUrl)) : '#';
+  if (safe !== '#') {
+    const img = document.createElement('img');
+    img.src = safe;
+    img.alt = altText || '';
+    container.appendChild(img);
+  }
+}
+
 async function uploadFile(file, folder) {
   const fd = new FormData();
   fd.append('file', file);
@@ -1522,8 +1546,17 @@ async function loadShops() {
     if (!Array.isArray(allShopsData)) allShopsData = [];
 
     const sel = document.getElementById('shopCategory');
-    sel.innerHTML = '<option value="">Seçiniz...</option>';
-    categories.forEach(c => sel.innerHTML += \`<option value="\${c.id}">\${c.icon || ''} \${c.name_tr}</option>\`);
+    sel.replaceChildren();
+    const defOpt = document.createElement('option');
+    defOpt.value = '';
+    defOpt.textContent = 'Seçiniz...';
+    sel.appendChild(defOpt);
+    categories.forEach(c => {
+      const opt = document.createElement('option');
+      opt.value = String(c.id);
+      opt.textContent = \`\${c.icon || ''} \${c.name_tr || ''}\`.trim();
+      sel.appendChild(opt);
+    });
 
     if (!allShopsData.length) {
       document.getElementById('shopTable').innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:40px 0;font-size:.85rem">Henüz anlaşmalı nokta yok. "+ Yeni Ekle" ile başlayın.</td></tr>';
@@ -1531,21 +1564,21 @@ async function loadShops() {
     }
     document.getElementById('shopTable').innerHTML = allShopsData.map(s => \`
       <tr>
-        <td><input type="checkbox" class="shops-select-cb" value="\${s.id}" /></td>
-        <td>\${s.logo_url ? \`<img class="logo-thumb" src="\${resolveImageUrl(s.logo_url)}" alt="" />\` : '—'}</td>
-        <td><b>\${s.name}</b></td>
-        <td>\${s.category_tr || '—'}</td>
-        <td>\${s.discount || '—'}</td>
+        <td><input type="checkbox" class="shops-select-cb" value="\${Number(s.id)}" /></td>
+        <td>\${s.logo_url && safeHref(resolveImageUrl(s.logo_url)) !== '#' ? \`<img class="logo-thumb" src="\${escapeHtml(safeHref(resolveImageUrl(s.logo_url)))}" alt="" />\` : '—'}</td>
+        <td><b>\${escapeHtml(s.name)}</b></td>
+        <td>\${escapeHtml(s.category_tr || '—')}</td>
+        <td>\${escapeHtml(s.discount || '—')}</td>
         <td>
           <span class="badge \${s.is_active ? 'badge-active' : 'badge-inactive'}">\${s.is_active ? 'Aktif' : 'Pasif'}</span>
           \${s.is_featured ? '<span class="badge badge-gold">⭐ Öne Çıkan</span>' : ''}
           \${s.show_on_map ? '<span class="badge badge-platinum">📍 Harita</span>' : ''}
           \${s.is_verified ? '<span class="badge badge-active">✅ Onaylı</span>' : ''}
         </td>
-        <td>\${s.order_num || 1}</td>
+        <td>\${Number(s.order_num) || 1}</td>
         <td style="display:flex;gap:6px">
-          <button class="btn btn-sm btn-primary" onclick="editShop(\${s.id})">Düzenle</button>
-          <button class="btn btn-sm btn-danger" onclick="deleteShop(\${s.id})">Sil</button>
+          <button class="btn btn-sm btn-primary" onclick="editShop(\${Number(s.id)})">Düzenle</button>
+          <button class="btn btn-sm btn-danger" onclick="deleteShop(\${Number(s.id)})">Sil</button>
         </td>
       </tr>
     \`).join('');
@@ -1576,11 +1609,7 @@ function openShopModal(shop = null) {
   document.getElementById('shopLogoFile').value = '';
 
   const preview = document.getElementById('shopLogoPreview');
-  if (shop?.logo_url) {
-    preview.innerHTML = \`<img src="\${resolveImageUrl(shop.logo_url)}" alt="Mevcut Logo" />\`;
-  } else {
-    preview.innerHTML = '';
-  }
+  renderPreviewImg(preview, shop?.logo_url, 'Mevcut Logo');
   openModal('shopModal');
 }
 function editShop(id) { const s = allShopsData.find(x => x.id === id); if (s) openShopModal(s); }
@@ -1679,15 +1708,15 @@ async function loadEvents() {
     }
     document.getElementById('eventTable').innerHTML = allEventsData.map(e => \`
       <tr>
-        <td><input type="checkbox" class="events-select-cb" value="\${e.id}" /></td>
-        <td>\${e.image_url ? \`<img class="logo-thumb" src="\${resolveImageUrl(e.image_url)}" alt="" />\` : '—'}</td>
-        <td><b>\${e.title_tr}</b></td>
-        <td>\${e.category_tr || '—'}</td>
-        <td><code>\${e.slug}</code></td>
+        <td><input type="checkbox" class="events-select-cb" value="\${Number(e.id)}" /></td>
+        <td>\${e.image_url && safeHref(resolveImageUrl(e.image_url)) !== '#' ? \`<img class="logo-thumb" src="\${escapeHtml(safeHref(resolveImageUrl(e.image_url)))}" alt="" />\` : '—'}</td>
+        <td><b>\${escapeHtml(e.title_tr)}</b></td>
+        <td>\${escapeHtml(e.category_tr || '—')}</td>
+        <td><code>\${escapeHtml(e.slug)}</code></td>
         <td><span class="badge \${e.is_active ? 'badge-active' : 'badge-inactive'}">\${e.is_active ? 'Aktif' : 'Pasif'}</span>\${e.is_featured ? ' <span class="badge badge-gold">⭐ Öne Çıkan</span>' : ''}</td>
         <td style="display:flex;gap:6px">
-          <button class="btn btn-sm btn-primary" onclick="editEvent(\${e.id})">Düzenle</button>
-          <button class="btn btn-sm btn-danger" onclick="deleteEvent(\${e.id})">Sil</button>
+          <button class="btn btn-sm btn-primary" onclick="editEvent(\${Number(e.id)})">Düzenle</button>
+          <button class="btn btn-sm btn-danger" onclick="deleteEvent(\${Number(e.id)})">Sil</button>
         </td>
       </tr>
     \`).join('');
@@ -1718,11 +1747,7 @@ function openEventModal(ev = null) {
   document.getElementById('eventImgFile').value = '';
 
   const preview = document.getElementById('eventImgPreview');
-  if (ev?.image_url) {
-    preview.innerHTML = \`<img src="\${resolveImageUrl(ev.image_url)}" alt="Mevcut Görsel" />\`;
-  } else {
-    preview.innerHTML = '';
-  }
+  renderPreviewImg(preview, ev?.image_url, 'Mevcut Görsel');
   openModal('eventModal');
 }
 function editEvent(id) { const ev = allEventsData.find(x => x.id === id); if (ev) openEventModal(ev); }
@@ -1798,15 +1823,15 @@ async function loadTeam() {
     }
     document.getElementById('teamTable').innerHTML = allTeamData.map(t => \`
       <tr>
-        <td><input type="checkbox" class="team-select-cb" value="\${t.id}" /></td>
-        <td><b>\${t.name}</b></td>
-        <td>\${t.role_tr}</td>
-        <td>\${t.email || '—'}</td>
-        <td>\${t.order_num}</td>
+        <td><input type="checkbox" class="team-select-cb" value="\${Number(t.id)}" /></td>
+        <td><b>\${escapeHtml(t.name)}</b></td>
+        <td>\${escapeHtml(t.role_tr)}</td>
+        <td>\${escapeHtml(t.email || '—')}</td>
+        <td>\${Number(t.order_num) || 0}</td>
         <td><span class="badge \${t.is_active ? 'badge-active' : 'badge-inactive'}">\${t.is_active ? 'Aktif' : 'Pasif'}</span></td>
         <td style="display:flex;gap:6px">
-          <button class="btn btn-sm btn-primary" onclick="editTeam(\${t.id})">Düzenle</button>
-          <button class="btn btn-sm btn-danger" onclick="deleteTeam(\${t.id})">Sil</button>
+          <button class="btn btn-sm btn-primary" onclick="editTeam(\${Number(t.id)})">Düzenle</button>
+          <button class="btn btn-sm btn-danger" onclick="deleteTeam(\${Number(t.id)})">Sil</button>
         </td>
       </tr>
     \`).join('');
@@ -1880,19 +1905,19 @@ async function loadSponsors() {
     }
     document.getElementById('sponsorTable').innerHTML = allSponsorsData.map(s => \`
       <tr>
-        <td><input type="checkbox" class="sponsors-select-cb" value="\${s.id}" /></td>
-        <td style="color:var(--muted);font-size:.8rem;font-weight:600">#\${s.sort_order ?? 0}</td>
-        <td>\${s.logo_url ? \`<img class="logo-thumb" src="\${resolveImageUrl(s.logo_url)}" alt="" />\` : '—'}</td>
-        <td><b>\${s.name}</b></td>
-        <td>\${s.website ? \`<a href="\${s.website}" target="_blank" style="color:var(--signal)">\${s.website}</a>\` : '—'}</td>
-        <td><span class="badge badge-\${s.tier}">\${s.tier}</span></td>
+        <td><input type="checkbox" class="sponsors-select-cb" value="\${Number(s.id)}" /></td>
+        <td style="color:var(--muted);font-size:.8rem;font-weight:600">#\${Number(s.sort_order ?? 0)}</td>
+        <td>\${s.logo_url && safeHref(resolveImageUrl(s.logo_url)) !== '#' ? \`<img class="logo-thumb" src="\${escapeHtml(safeHref(resolveImageUrl(s.logo_url)))}" alt="" />\` : '—'}</td>
+        <td><b>\${escapeHtml(s.name)}</b></td>
+        <td>\${s.website && safeHref(s.website) !== '#' ? \`<a href="\${escapeHtml(safeHref(s.website))}" target="_blank" rel="noopener noreferrer" style="color:var(--signal)">\${escapeHtml(s.website)}</a>\` : escapeHtml(s.website || '—')}</td>
+        <td><span class="badge badge-\${escapeHtml(s.tier)}">\${escapeHtml(s.tier)}</span></td>
         <td>
           <span class="badge \${s.is_active ? 'badge-active' : 'badge-inactive'}">\${s.is_active ? 'Aktif' : 'Pasif'}</span>
           \${s.is_featured ? ' <span class="badge badge-gold">⭐ Öne Çıkan</span>' : ''}
         </td>
         <td style="display:flex;gap:6px">
-          <button class="btn btn-sm btn-primary" onclick="editSponsor(\${s.id})">Düzenle</button>
-          <button class="btn btn-sm btn-danger" onclick="deleteSponsor(\${s.id})">Sil</button>
+          <button class="btn btn-sm btn-primary" onclick="editSponsor(\${Number(s.id)})">Düzenle</button>
+          <button class="btn btn-sm btn-danger" onclick="deleteSponsor(\${Number(s.id)})">Sil</button>
         </td>
       </tr>
     \`).join('');
@@ -1914,11 +1939,7 @@ function openSponsorModal(s = null) {
   document.getElementById('sponsorLogoFile').value = '';
 
   const preview = document.getElementById('sponsorLogoPreview');
-  if (s?.logo_url) {
-    preview.innerHTML = \`<img src="\${resolveImageUrl(s.logo_url)}" alt="Mevcut Logo" />\`;
-  } else {
-    preview.innerHTML = '';
-  }
+  renderPreviewImg(preview, s?.logo_url, 'Mevcut Logo');
   openModal('sponsorModal');
 }
 function editSponsor(id) { const s = allSponsorsData.find(x => x.id === id); if (s) openSponsorModal(s); }
@@ -1985,15 +2006,15 @@ async function loadSocials() {
     }
     document.getElementById('socialTable').innerHTML = allSocialsData.map(s => \`
       <tr>
-        <td><input type="checkbox" class="socials-select-cb" value="\${s.id}" /></td>
-        <td><b>\${s.platform}</b></td>
-        <td>\${s.label}</td>
-        <td><a href="\${s.url}" target="_blank" style="color:var(--signal)">\${s.url}</a></td>
-        <td>\${s.order_num}</td>
+        <td><input type="checkbox" class="socials-select-cb" value="\${Number(s.id)}" /></td>
+        <td><b>\${escapeHtml(s.platform)}</b></td>
+        <td>\${escapeHtml(s.label)}</td>
+        <td>\${s.url && safeHref(s.url) !== '#' ? \`<a href="\${escapeHtml(safeHref(s.url))}" target="_blank" rel="noopener noreferrer" style="color:var(--signal)">\${escapeHtml(s.url)}</a>\` : escapeHtml(s.url || '—')}</td>
+        <td>\${Number(s.order_num) || 0}</td>
         <td><span class="badge \${s.is_active ? 'badge-active' : 'badge-inactive'}">\${s.is_active ? 'Aktif' : 'Pasif'}</span></td>
         <td style="display:flex;gap:6px">
-          <button class="btn btn-sm btn-primary" onclick="editSocial(\${s.id})">Düzenle</button>
-          <button class="btn btn-sm btn-danger" onclick="deleteSocial(\${s.id})">Sil</button>
+          <button class="btn btn-sm btn-primary" onclick="editSocial(\${Number(s.id)})">Düzenle</button>
+          <button class="btn btn-sm btn-danger" onclick="deleteSocial(\${Number(s.id)})">Sil</button>
         </td>
       </tr>
     \`).join('');
@@ -2106,24 +2127,37 @@ function renderGalleryTagDropdown(currentVal = '') {
   const tags = getUniqueGalleryTags();
   const activeVal = (currentVal || '').trim().toLowerCase();
 
-  let html = \`
-    <button type="button" class="admin-dropdown-item \${!activeVal ? 'is-selected' : ''}" data-val="" onclick="selectGalleryTag('')" role="option" aria-selected="\${!activeVal}">
-      <span>Etiketsiz</span>
-      <span class="item-check">✓</span>
-    </button>
-  \`;
+  const frag = document.createDocumentFragment();
+  const buildOpt = (tagValue, labelText, isSel) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = isSel ? 'admin-dropdown-item is-selected' : 'admin-dropdown-item';
+    btn.dataset.val = tagValue;
+    btn.setAttribute('role', 'option');
+    btn.setAttribute('aria-selected', String(isSel));
+    const lbl = document.createElement('span');
+    lbl.textContent = labelText;
+    const chk = document.createElement('span');
+    chk.className = 'item-check';
+    chk.textContent = '✓';
+    btn.appendChild(lbl);
+    btn.appendChild(chk);
+    return btn;
+  };
 
+  frag.appendChild(buildOpt('', 'Etiketsiz', !activeVal));
   tags.forEach(tag => {
-    const isSel = tag.toLowerCase() === activeVal;
-    html += \`
-      <button type="button" class="admin-dropdown-item \${isSel ? 'is-selected' : ''}" data-val="\${escapeHtml(tag)}" onclick="selectGalleryTag('\${escapeHtml(tag).replace(/'/g, "\\\\'")}')" role="option" aria-selected="\${isSel}">
-        <span>\${escapeHtml(tag)}</span>
-        <span class="item-check">✓</span>
-      </button>
-    \`;
+    frag.appendChild(buildOpt(tag, tag, tag.toLowerCase() === activeVal));
   });
 
-  list.innerHTML = html;
+  list.replaceChildren(frag);
+  if (!list.dataset.delegated) {
+    list.dataset.delegated = '1';
+    list.addEventListener('click', (e) => {
+      const btn = e.target.closest('.admin-dropdown-item');
+      if (btn) selectGalleryTag(btn.dataset.val || '');
+    });
+  }
 }
 
 function selectGalleryTag(tag) {
@@ -2194,15 +2228,15 @@ async function loadGallery() {
     }
     document.getElementById('galleryTable').innerHTML = allGalleryData.map(g => \`
       <tr>
-        <td><input type="checkbox" class="gallery-select-cb" value="\${g.id}" /></td>
-        <td><img class="logo-thumb" src="\${resolveImageUrl(g.url)}" alt="" style="width:48px;height:36px" /></td>
-        <td>\${g.event_tag || '—'}</td>
-        <td>\${g.file_size ? Math.round(g.file_size/1024) + ' KB' : '—'}</td>
-        <td style="font-size:.75rem;color:var(--muted)">\${g.uploaded_at?.slice(0,10) || ''}</td>
+        <td><input type="checkbox" class="gallery-select-cb" value="\${Number(g.id)}" /></td>
+        <td>\${g.url && safeHref(resolveImageUrl(g.url)) !== '#' ? \`<img class="logo-thumb" src="\${escapeHtml(safeHref(resolveImageUrl(g.url)))}" alt="" style="width:48px;height:36px" />\` : '—'}</td>
+        <td>\${escapeHtml(g.event_tag || '—')}</td>
+        <td>\${g.file_size ? Math.round(Number(g.file_size)/1024) + ' KB' : '—'}</td>
+        <td style="font-size:.75rem;color:var(--muted)">\${escapeHtml(g.uploaded_at?.slice(0,10) || '')}</td>
         <td>
           <div style="display:flex;gap:5px;">
-            <button class="btn btn-sm btn-secondary" onclick="editGallery(\${g.id})">Düzenle</button>
-            <button class="btn btn-sm btn-danger" onclick="deleteGallery(\${g.id})">Sil</button>
+            <button class="btn btn-sm btn-secondary" onclick="editGallery(\${Number(g.id)})">Düzenle</button>
+            <button class="btn btn-sm btn-danger" onclick="deleteGallery(\${Number(g.id)})">Sil</button>
           </div>
         </td>
       </tr>
@@ -2349,15 +2383,15 @@ async function loadQrs() {
 
     document.getElementById('qrTable').innerHTML = allQrData.map(q => \`
       <tr>
-        <td><input type="checkbox" class="qr-select-cb" value="\${q.id}" /></td>
+        <td><input type="checkbox" class="qr-select-cb" value="\${Number(q.id)}" /></td>
         <td>
-          <div style="font-weight:600;color:var(--text);margin-bottom:2px">\${q.title}</div>
-          <span class="badge badge-standard" style="cursor:pointer" onclick="openQrViewModal(\${q.id})">sastek.org/q/\${q.slug}</span>
+          <div style="font-weight:600;color:var(--text);margin-bottom:2px">\${escapeHtml(q.title)}</div>
+          <span class="badge badge-standard" style="cursor:pointer" onclick="openQrViewModal(\${Number(q.id)})">sastek.org/q/\${escapeHtml(q.slug)}</span>
         </td>
         <td>
-          <a href="\${q.target_url}" target="_blank" rel="noopener noreferrer" style="color:var(--signal);text-decoration:none;font-size:.76rem;display:inline-block;max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle;">
-            \${q.target_url} ↗
-          </a>
+          \${q.target_url && safeHref(q.target_url) !== '#' ? \`<a href="\${escapeHtml(safeHref(q.target_url))}" target="_blank" rel="noopener noreferrer" style="color:var(--signal);text-decoration:none;font-size:.76rem;display:inline-block;max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle;">
+            \${escapeHtml(q.target_url)} ↗
+          </a>\` : escapeHtml(q.target_url || '—')}
         </td>
         <td>
           <span class="badge \${q.is_active ? 'badge-active' : 'badge-inactive'}">
@@ -2367,14 +2401,14 @@ async function loadQrs() {
         <td>
           \${q.is_locked ? '<span class="badge badge-active" style="background:rgba(34,197,94,.12);color:#22c55e" title="Kilitli — Yanlışlıkla silinemez">🔒 Kilitli</span>' : '<span class="badge" style="background:rgba(255,255,255,.05);color:var(--muted)" title="Açık — Silinebilir">🔓 Açık</span>'}
         </td>
-        <td><b style="color:var(--signal);font-size:.85rem">\${q.total_scans || 0}</b></td>
-        <td style="font-size:.75rem">\${q.today_scans || 0} <span style="color:var(--muted)">/ \${q.last_7d_scans || 0}</span></td>
-        <td style="font-size:.72rem;color:var(--muted)">\${formatTrDateTime(q.last_scanned_at)}</td>
+        <td><b style="color:var(--signal);font-size:.85rem">\${Number(q.total_scans) || 0}</b></td>
+        <td style="font-size:.75rem">\${Number(q.today_scans) || 0} <span style="color:var(--muted)">/ \${Number(q.last_7d_scans) || 0}</span></td>
+        <td style="font-size:.72rem;color:var(--muted)">\${escapeHtml(formatTrDateTime(q.last_scanned_at))}</td>
         <td style="white-space:nowrap">
-          <button class="btn btn-sm btn-secondary" onclick="openQrViewModal(\${q.id})" title="QR Kodu Gör ve İndir">👁️ QR</button>
-          <button class="btn btn-sm btn-secondary" onclick="editQr(\${q.id})">Düzenle</button>
-          \${q.is_locked ? \`<button class="btn btn-sm btn-secondary" onclick="toggleQrLock(\${q.id}, 0)" title="Kilidi Aç">🔓 Aç</button>\` : \`<button class="btn btn-sm btn-secondary" onclick="toggleQrLock(\${q.id}, 1)" title="Kilitle">🔒 Kilitle</button>\`}
-          \${q.is_locked ? \`<button class="btn btn-sm btn-secondary" style="opacity:0.4;cursor:not-allowed" onclick="toast('Bu QR kod kilitli. Silmek için önce kilidini açmanız gerekiyor.', 'error')" title="Kilitli QR Silinemez">Sil</button>\` : \`<button class="btn btn-sm btn-danger" onclick="deleteQr(\${q.id})">Sil</button>\`}
+          <button class="btn btn-sm btn-secondary" onclick="openQrViewModal(\${Number(q.id)})" title="QR Kodu Gör ve İndir">👁️ QR</button>
+          <button class="btn btn-sm btn-secondary" onclick="editQr(\${Number(q.id)})">Düzenle</button>
+          \${q.is_locked ? \`<button class="btn btn-sm btn-secondary" onclick="toggleQrLock(\${Number(q.id)}, 0)" title="Kilidi Aç">🔓 Aç</button>\` : \`<button class="btn btn-sm btn-secondary" onclick="toggleQrLock(\${Number(q.id)}, 1)" title="Kilitle">🔒 Kilitle</button>\`}
+          \${q.is_locked ? \`<button class="btn btn-sm btn-secondary" style="opacity:0.4;cursor:not-allowed" onclick="toast('Bu QR kod kilitli. Silmek için önce kilidini açmanız gerekiyor.', 'error')" title="Kilitli QR Silinemez">Sil</button>\` : \`<button class="btn btn-sm btn-danger" onclick="deleteQr(\${Number(q.id)})">Sil</button>\`}
         </td>
       </tr>
     \`).join('');

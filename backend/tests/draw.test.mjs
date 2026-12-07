@@ -121,6 +121,7 @@ function createFullSastekTestEnv() {
   const migrateV9 = fs.readFileSync(path.join(BACKEND_ROOT, 'migrate_v9.sql'), 'utf8');
   const migrateV10 = fs.readFileSync(path.join(BACKEND_ROOT, 'migrate_v10.sql'), 'utf8');
   const migrateV11 = fs.readFileSync(path.join(BACKEND_ROOT, 'migrate_v11.sql'), 'utf8');
+  const migrateV12 = fs.readFileSync(path.join(BACKEND_ROOT, 'migrate_v12.sql'), 'utf8');
 
   db.execSql(baseSchema);
   db.execSql(migrateV4);
@@ -135,14 +136,41 @@ function createFullSastekTestEnv() {
       VALUES (1, 'cekilis', 'https://cekilis.sastek.org', 'SASTEK Etkinlik Çekilişi', 1, 1);
   `);
 
-  // Apply the V9, V10 & V11 Draw Module migrations
+  // Apply the V9, V10, V11 & V12 Draw & Security migrations
   db.execSql(migrateV9);
   db.execSql(migrateV10);
   db.execSql(migrateV11);
+  db.execSql(migrateV12);
+
+  // In-memory R2 bucket mock for upload security tests
+  const r2Store = new Map();
+  const mockMedia = {
+    async put(key, value, opts = {}) {
+      r2Store.set(key, {
+        body: value,
+        contentType: opts?.httpMetadata?.contentType || 'application/octet-stream',
+        httpEtag: '"mock-etag-' + key + '"',
+      });
+    },
+    async get(key) {
+      const obj = r2Store.get(key);
+      if (!obj) return null;
+      return {
+        body: obj.body,
+        httpEtag: obj.httpEtag,
+        writeHttpMetadata(headers) {
+          headers.set('content-type', obj.contentType);
+        },
+      };
+    },
+    async delete(key) {
+      r2Store.delete(key);
+    },
+  };
 
   const env = {
     DB: db,
-    MEDIA: {},
+    MEDIA: mockMedia,
     JWT_SECRET: 'test-jwt-secret-sastek-2026-secure',
     DEVELOPER_PIN: '4829',
   };
@@ -159,11 +187,13 @@ function createFullSastekTestEnv() {
 }
 
 let drawLib;
+let safeUrlLib;
 let workerApp;
 let pagesMiddleware;
 
 test.before(async () => {
   drawLib = await importTsModule(path.join(BACKEND_ROOT, 'src', 'lib', 'draw.ts'));
+  safeUrlLib = await importTsModule(path.join(REPO_ROOT, 'src', 'lib', 'safeUrl.ts'));
   const workerMod = await importTsModule(path.join(BACKEND_ROOT, 'src', 'index.ts'));
   workerApp = workerMod.default;
   pagesMiddleware = await importTsModule(path.join(REPO_ROOT, 'functions', '_middleware.ts'));
@@ -171,16 +201,28 @@ test.before(async () => {
 
 async function callWorker(env, executionCtx, reqPath, options = {}) {
   const url = reqPath.startsWith('http') ? reqPath : `https://admin.sastek.org${reqPath}`;
+  const method = (options.method || 'GET').toUpperCase();
   const headers = new Headers(options.headers || {});
   if (options.cookie) headers.set('Cookie', options.cookie);
-  if (options.body && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json');
+
+  // Default same-origin header for admin state-changing calls unless explicitly omitted (for CSRF tests)
+  const isMutation = !['GET', 'HEAD', 'OPTIONS'].includes(method);
+  const isPublicEntry = reqPath.startsWith('/api/draw/entries');
+  if (isMutation && !isPublicEntry && !options.omitOrigin && !headers.has('Origin') && !headers.has('Referer')) {
+    headers.set('Origin', 'https://admin.sastek.org');
   }
-  const req = new Request(url, {
-    method: options.method || 'GET',
-    headers,
-    body: options.body ? (typeof options.body === 'string' ? options.body : JSON.stringify(options.body)) : undefined,
-  });
+
+  let body;
+  if (options.rawBody !== undefined) {
+    body = options.rawBody;
+  } else if (options.body !== undefined) {
+    if (!headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+    body = typeof options.body === 'string' ? options.body : JSON.stringify(options.body);
+  }
+
+  const req = new Request(url, { method, headers, body });
   return workerApp.fetch(req, env, executionCtx);
 }
 
@@ -200,6 +242,19 @@ async function setupAndLoginAdmin(env, executionCtx, username = 'sastek_admin', 
   const match = setCookie.match(/auth_token=[^;]+/);
   assert.ok(match, 'auth_token cookie must be issued');
   return match[0];
+}
+
+async function unlockDeveloperMode(env, executionCtx, authCookie, pin = '4829') {
+  const pinRes = await callWorker(env, executionCtx, '/api/draw/admin/verify-dev-pin', {
+    method: 'POST',
+    cookie: authCookie,
+    body: { pin },
+  });
+  assert.equal(pinRes.status, 200);
+  const setCookie = pinRes.headers.get('set-cookie') || '';
+  const match = setCookie.match(/dev_mode_token=[^;]+/);
+  assert.ok(match, 'dev_mode_token cookie must be issued');
+  return `${authCookie}; ${match[0]}`;
 }
 
 // ── 1. UNIT TESTS: Ticket Normalization, Name Validation & Unbiased CSPRNG ──
@@ -791,8 +846,11 @@ test('Regression: Existing SASTEK shops, QR redirect (/q/:slug), and Admin Dashb
   assert.equal(shops.length, 1);
   assert.equal(shops[0].name, 'Gibi Kafe');
 
-  // Existing QR admin list & locked QR redirect (/q/cekilis -> 302 https://cekilis.sastek.org)
-  const qrs = await (await callWorker(env, executionCtx, '/api/qr', { cookie })).json();
+  // Existing QR admin list requires Developer PIN; after unlocking, locked QR redirect (/q/cekilis -> 302) works
+  const qrsWithoutPin = await callWorker(env, executionCtx, '/api/qr', { cookie });
+  assert.equal(qrsWithoutPin.status, 403);
+  const devCookie = await unlockDeveloperMode(env, executionCtx, cookie);
+  const qrs = await (await callWorker(env, executionCtx, '/api/qr', { cookie: devCookie })).json();
   assert.equal(qrs.length, 1);
   assert.equal(qrs[0].slug, 'cekilis');
   assert.equal(qrs[0].is_locked, 1);
@@ -1863,4 +1921,384 @@ test('Multi-Draw: Locked round supports multiple real draws, excludes prior winn
   assert.equal(detail.completed_real_draws_in_round, 3);
   assert.equal(detail.won_entry_ids.length, 3);
   assert.equal(detail.selected_round_real_draws.length, 3);
+});
+
+test('Session-Level Multi-Draw Rule: Ticket 10 wins once per session, stays excluded in same session, and can win again in Session 2; stage reload stays immutable', async () => {
+  const { env, executionCtx } = createFullSastekTestEnv();
+  const cookie = await setupAndLoginAdmin(env, executionCtx);
+
+  // Session 1: register ONLY ticket '10' first so it deterministically wins Draw #1,
+  // then test session-level exclusion in Round 2 (same session) AND new Session 2!
+  const s1 = await (
+    await callWorker(env, executionCtx, '/api/draw/admin/sessions', {
+      method: 'POST',
+      cookie,
+      body: { name: 'Oturum 1', activate: true },
+    })
+  ).json();
+
+  // Register '00010' (normalized: '10')
+  assert.equal(
+    (
+      await callWorker(env, executionCtx, '/api/draw/entries', {
+        method: 'POST',
+        headers: { 'CF-Connecting-IP': '10.99.0.1', 'User-Agent': 'S1-U1' },
+        body: { ticket_number: '00010', participant_name: 'On Numara' },
+      })
+    ).status,
+    201
+  );
+
+  // Draw #1 in Session 1 -> '00010' wins!
+  const s1d1 = await (
+    await callWorker(env, executionCtx, `/api/draw/admin/sessions/${s1.session_id}/draw`, {
+      method: 'POST',
+      cookie,
+      body: { draw_type: 'real', round_id: s1.round_id },
+    })
+  ).json();
+  assert.equal(s1d1.ok, true);
+  assert.equal(s1d1.stage.winning_ticket_number, '00010');
+
+  // F5 / stage reload returns exact same winner without re-drawing
+  const stageReload = await (
+    await callWorker(env, executionCtx, `/api/draw/admin/stage/${s1d1.stage.id}`, { cookie })
+  ).json();
+  assert.equal(stageReload.winning_ticket_number, '00010');
+  assert.equal(stageReload.winning_participant_name, undefined);
+
+  // Open Round 2 inside SAME Session 1 and register '10', '20', '30'
+  const r2 = await (
+    await callWorker(env, executionCtx, `/api/draw/admin/sessions/${s1.session_id}/new-round`, {
+      method: 'POST',
+      cookie,
+      body: { reason: 'İkinci ödül turu' },
+    })
+  ).json();
+  assert.equal(r2.ok, true);
+
+  for (const [idx, t] of ['10', '20', '30'].entries()) {
+    assert.equal(
+      (
+        await callWorker(env, executionCtx, '/api/draw/entries', {
+          method: 'POST',
+          headers: { 'CF-Connecting-IP': `10.99.1.${idx + 1}`, 'User-Agent': `S1R2-${idx}` },
+          body: { ticket_number: t, participant_name: `Katılımcı Kişi` },
+        })
+      ).status,
+      201
+    );
+  }
+
+  // Draw #2 in Session 1 (Round 2): '10' ALREADY won in Session 1 -> pool MUST be only ['20', '30'] (count 2)!
+  const s1d2 = await (
+    await callWorker(env, executionCtx, `/api/draw/admin/sessions/${s1.session_id}/draw`, {
+      method: 'POST',
+      cookie,
+      body: { draw_type: 'real', round_id: r2.new_round.id },
+    })
+  ).json();
+  assert.equal(s1d2.ok, true);
+  assert.equal(s1d2.stage.participant_count, 2);
+  assert.notEqual(s1d2.stage.winning_ticket_number, '10');
+
+  // Draw #3 in Session 1 (same Round 2 locked pool): only remaining of ['20', '30'] can win; '10' stays excluded!
+  const s1d3 = await (
+    await callWorker(env, executionCtx, `/api/draw/admin/sessions/${s1.session_id}/draw`, {
+      method: 'POST',
+      cookie,
+      body: { draw_type: 'real', round_id: r2.new_round.id, allow_repeat: true, expected_real_draw_count: 1 },
+    })
+  ).json();
+  assert.equal(s1d3.ok, true);
+  assert.equal(s1d3.stage.participant_count, 1);
+  assert.notEqual(s1d3.stage.winning_ticket_number, '10');
+  assert.notEqual(s1d3.stage.winning_ticket_number, s1d2.stage.winning_ticket_number);
+
+  // Draw #4 in Session 1 -> 0 eligible left ('10' still excluded in Session 1!) -> 400 NO_ELIGIBLE_ENTRIES
+  const s1d4 = await callWorker(env, executionCtx, `/api/draw/admin/sessions/${s1.session_id}/draw`, {
+    method: 'POST',
+    cookie,
+    body: { draw_type: 'real', round_id: r2.new_round.id, allow_repeat: true, expected_real_draw_count: 2 },
+  });
+  assert.equal(s1d4.status, 400);
+  assert.equal((await s1d4.json()).code, 'NO_ELIGIBLE_ENTRIES');
+
+  // NOW create Session 2 -> winner restrictions reset completely -> ticket '10' CAN win again!
+  const s2 = await (
+    await callWorker(env, executionCtx, '/api/draw/admin/sessions', {
+      method: 'POST',
+      cookie,
+      body: { name: 'Oturum 2', activate: true },
+    })
+  ).json();
+  assert.equal(s2.ok, true);
+
+  assert.equal(
+    (
+      await callWorker(env, executionCtx, '/api/draw/entries', {
+        method: 'POST',
+        headers: { 'CF-Connecting-IP': '10.99.2.1', 'User-Agent': 'S2-U1' },
+        body: { ticket_number: '10', participant_name: 'On Numara' },
+      })
+    ).status,
+    201
+  );
+
+  const s2d1 = await (
+    await callWorker(env, executionCtx, `/api/draw/admin/sessions/${s2.session_id}/draw`, {
+      method: 'POST',
+      cookie,
+      body: { draw_type: 'real', round_id: s2.round_id },
+    })
+  ).json();
+  assert.equal(s2d1.ok, true);
+  assert.equal(s2d1.stage.winning_ticket_number, '10');
+  assert.equal(s2d1.stage.participant_count, 1);
+});
+
+test('Multi-Draw /reset Integrity: Canceling Draw #2 preserves Draw #1 as completed and keeps Round 1 status completed', async () => {
+  const { env, executionCtx } = createFullSastekTestEnv();
+  const cookie = await setupAndLoginAdmin(env, executionCtx);
+
+  const s1 = await (
+    await callWorker(env, executionCtx, '/api/draw/admin/sessions', {
+      method: 'POST',
+      cookie,
+      body: { name: 'Reset Bütünlük Oturumu', activate: true },
+    })
+  ).json();
+
+  for (const [idx, t] of ['00301', '00302', '00303'].entries()) {
+    assert.equal(
+      (
+        await callWorker(env, executionCtx, '/api/draw/entries', {
+          method: 'POST',
+          headers: { 'CF-Connecting-IP': `10.97.0.${idx + 1}`, 'User-Agent': `Rst-${idx}` },
+          body: { ticket_number: t, participant_name: 'Reset Test' },
+        })
+      ).status,
+      201
+    );
+  }
+
+  const d1 = await (
+    await callWorker(env, executionCtx, `/api/draw/admin/sessions/${s1.session_id}/draw`, {
+      method: 'POST',
+      cookie,
+      body: { draw_type: 'real', round_id: s1.round_id },
+    })
+  ).json();
+  const d2 = await (
+    await callWorker(env, executionCtx, `/api/draw/admin/sessions/${s1.session_id}/draw`, {
+      method: 'POST',
+      cookie,
+      body: { draw_type: 'real', round_id: s1.round_id, allow_repeat: true, expected_real_draw_count: 1 },
+    })
+  ).json();
+
+  // Cancel Draw #2 via /reset
+  const resetRes = await callWorker(env, executionCtx, `/api/draw/admin/sessions/${s1.session_id}/reset`, {
+    method: 'POST',
+    cookie,
+    body: { reason: 'İkinci talihli salonda yok', draw_result_id: d2.stage.id },
+  });
+  assert.equal(resetRes.status, 200);
+
+  // Verify Draw #1 is still 'completed', Draw #2 is 'canceled', AND Round 1 is still 'completed' (NOT 'canceled'!)
+  const detail = await (
+    await callWorker(env, executionCtx, `/api/draw/admin/sessions/${s1.session_id}`, { cookie })
+  ).json();
+  const round1 = detail.rounds.find((r) => r.round_number === 1);
+  const round2 = detail.rounds.find((r) => r.round_number === 2);
+  assert.equal(round1.status, 'completed', 'Round 1 MUST stay completed when Draw #1 is still valid');
+  assert.equal(round2.status, 'open');
+
+  const draw1Row = detail.session_draws.find((d) => d.id === d1.stage.id);
+  const draw2Row = detail.session_draws.find((d) => d.id === d2.stage.id);
+  assert.equal(draw1Row.draw_status, 'completed');
+  assert.equal(draw2Row.draw_status, 'canceled');
+  assert.equal(draw2Row.cancel_reason, 'İkinci talihli salonda yok');
+
+  // Madde 3: Ticket from canceled Draw #2 MUST be able to win again in the SAME session (Round 2)!
+  const canceledTicket = d2.stage.winning_ticket_number;
+  assert.equal(
+    (
+      await callWorker(env, executionCtx, '/api/draw/entries', {
+        method: 'POST',
+        headers: { 'CF-Connecting-IP': '10.97.0.99', 'User-Agent': 'Rst-Rewin' },
+        body: { ticket_number: canceledTicket, participant_name: 'İptal Sonrası Tekrar' },
+      })
+    ).status,
+    201
+  );
+  const rewinRes = await callWorker(env, executionCtx, `/api/draw/admin/sessions/${s1.session_id}/draw`, {
+    method: 'POST',
+    cookie,
+    body: { draw_type: 'real', round_id: round2.id },
+  });
+  assert.equal(rewinRes.status, 200);
+  const rewinData = await rewinRes.json();
+  assert.equal(rewinData.stage.winning_ticket_number, canceledTicket);
+});
+
+test('Security Hardening: Distributed D1 login rate limit, dev_mode_token server revocation, Origin/missing-Origin CSRF, and R2 magic bytes', async () => {
+  const { db, env, executionCtx } = createFullSastekTestEnv();
+  const authCookie = await setupAndLoginAdmin(env, executionCtx, 'sastek_admin', 'StrongPassword123!');
+
+  // 1. Distributed D1 login rate limit (5 failed attempts -> 6th returns 429 LOGIN_RATE_LIMITED)
+  for (let i = 0; i < 5; i++) {
+    const bad = await callWorker(env, executionCtx, '/api/auth/login', {
+      method: 'POST',
+      headers: { 'CF-Connecting-IP': '198.51.100.77' },
+      body: { username: 'nonexistent_user', password: 'WrongPassword!' },
+    });
+    assert.equal(bad.status, 401);
+  }
+  const lockedLogin = await callWorker(env, executionCtx, '/api/auth/login', {
+    method: 'POST',
+    headers: { 'CF-Connecting-IP': '198.51.100.77' },
+    body: { username: 'sastek_admin', password: 'StrongPassword123!' },
+  });
+  assert.equal(lockedLogin.status, 429);
+  assert.equal((await lockedLogin.json()).code, 'LOGIN_RATE_LIMITED');
+  const rlRows = db._rawSqlite.prepare('SELECT COUNT(*) as cnt FROM auth_rate_limits').get();
+  assert.ok(rlRows.cnt >= 1, 'Rate limit state must be persisted in D1 auth_rate_limits');
+
+  // 1b. Concurrent burst across same username from different IPs -> user bucket locks cleanly without DB crash
+  const burstResults = await Promise.all(
+    Array.from({ length: 6 }, (_, idx) =>
+      callWorker(env, executionCtx, '/api/auth/login', {
+        method: 'POST',
+        headers: { 'CF-Connecting-IP': `198.51.101.${idx + 1}` },
+        body: { username: 'burst_target_user', password: 'WrongPassword!' },
+      })
+    )
+  );
+  const burstStatuses = burstResults.map((r) => r.status);
+  assert.ok(burstStatuses.every((st) => st === 401 || st === 429), `Unexpected statuses: ${burstStatuses}`);
+  const afterBurst = await callWorker(env, executionCtx, '/api/auth/login', {
+    method: 'POST',
+    headers: { 'CF-Connecting-IP': '198.51.101.99' },
+    body: { username: 'burst_target_user', password: 'WrongPassword!' },
+  });
+  assert.equal(afterBurst.status, 429);
+  assert.equal((await afterBurst.json()).code, 'LOGIN_RATE_LIMITED');
+
+  // 2. Developer PIN backend enforcement + server-side revocation on exit-dev-mode
+  const qrBlocked = await callWorker(env, executionCtx, '/api/qr', { cookie: authCookie });
+  assert.equal(qrBlocked.status, 403);
+  assert.equal((await qrBlocked.json()).code, 'DEV_PIN_REQUIRED');
+
+  const devCookie = await unlockDeveloperMode(env, executionCtx, authCookie, '4829');
+  const qrAllowed = await callWorker(env, executionCtx, '/api/qr', { cookie: devCookie });
+  assert.equal(qrAllowed.status, 200);
+
+  // Exit Developer Mode -> revokes jti in D1 dev_sessions
+  const exitRes = await callWorker(env, executionCtx, '/api/draw/admin/exit-dev-mode', {
+    method: 'POST',
+    cookie: devCookie,
+  });
+  assert.equal(exitRes.status, 200);
+
+  // Replaying the EXACT same devCookie after exit-dev-mode MUST be rejected by server!
+  const replayBlocked = await callWorker(env, executionCtx, '/api/qr', { cookie: devCookie });
+  assert.equal(replayBlocked.status, 403);
+  assert.equal((await replayBlocked.json()).code, 'DEV_PIN_REQUIRED');
+
+  // 3. Origin & Missing-Origin CSRF enforcement on admin mutations
+  const crossOriginShop = await callWorker(env, executionCtx, '/api/shops', {
+    method: 'POST',
+    cookie: devCookie,
+    headers: { Origin: 'https://sastek.org' },
+    body: { name: 'Evil Shop' },
+  });
+  assert.equal(crossOriginShop.status, 403);
+  assert.equal((await crossOriginShop.json()).code, 'FORBIDDEN_ORIGIN');
+
+  const missingOriginMutation = await callWorker(env, executionCtx, '/api/draw/admin/sessions', {
+    method: 'POST',
+    cookie: authCookie,
+    omitOrigin: true,
+    body: { name: 'CSRF Session' },
+  });
+  assert.equal(missingOriginMutation.status, 403);
+  assert.equal((await missingOriginMutation.json()).code, 'CSRF_ORIGIN_REQUIRED');
+
+  // 4. R2 upload magic bytes & security headers
+  const devCookie2 = await unlockDeveloperMode(env, executionCtx, authCookie, '4829');
+
+  // Spoofed HTML file claiming image/png -> MUST be rejected (400 INVALID_IMAGE_SIGNATURE)
+  const fakeFd = new FormData();
+  fakeFd.append('folder', 'gallery');
+  fakeFd.append('file', new File(['<html><script>alert(1)</script></html>'], 'evil.png', { type: 'image/png' }));
+  const spoofedRes = await callWorker(env, executionCtx, '/api/upload', {
+    method: 'POST',
+    cookie: devCookie2,
+    rawBody: fakeFd,
+  });
+  assert.equal(spoofedRes.status, 400);
+  assert.equal((await spoofedRes.json()).code, 'INVALID_IMAGE_SIGNATURE');
+
+  // Real PNG magic bytes -> MUST succeed (200) and serve with nosniff + sandbox CSP
+  const realPngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+  const realFd = new FormData();
+  realFd.append('folder', 'gallery');
+  realFd.append('file', new File([realPngBytes], 'ok.png', { type: 'application/octet-stream' }));
+  const okUpload = await callWorker(env, executionCtx, '/api/upload', {
+    method: 'POST',
+    cookie: devCookie2,
+    rawBody: realFd,
+  });
+  assert.equal(okUpload.status, 200);
+  const upJson = await okUpload.json();
+  assert.match(upJson.key, /^gallery\/.*\.png$/);
+
+  const served = await callWorker(env, executionCtx, `/api/upload/file/${upJson.key}`);
+  assert.equal(served.status, 200);
+  assert.equal(served.headers.get('x-content-type-options'), 'nosniff');
+  assert.match(served.headers.get('content-security-policy') || '', /sandbox/);
+
+  // Path traversal DELETE -> 400
+  const badDel = await callWorker(env, executionCtx, '/api/upload/..%2Fsecret.txt', {
+    method: 'DELETE',
+    cookie: devCookie2,
+  });
+  assert.equal(badDel.status, 400);
+});
+
+test('Security Hardening: safeHref blocks dangerous schemes & protocol-relative URLs, and DOM XSS sinks are eliminated', () => {
+  // Dangerous URLs MUST be neutralized to '#'
+  for (const dangerous of [
+    'javascript:alert(1)',
+    'JAVASCRIPT:alert(1)',
+    ' java\nscript:alert(1)',
+    '\tjavascript:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    'vbscript:msgbox(1)',
+    'file:///etc/passwd',
+    'blob:https://sastek.org/123',
+    '//evil.example/phish',
+    '/\\evil.example/phish',
+    '\\evil.example',
+    '',
+  ]) {
+    assert.equal(safeUrlLib.safeHref(dangerous), '#', `Must block dangerous URL: ${JSON.stringify(dangerous)}`);
+  }
+
+  // Safe URLs MUST pass through
+  assert.equal(safeUrlLib.safeHref('https://sastek.org/etkinlikler'), 'https://sastek.org/etkinlikler');
+  assert.equal(safeUrlLib.safeHref('http://localhost:4321/'), 'http://localhost:4321/');
+  assert.equal(safeUrlLib.safeHref('/anlasmali-noktalar'), '/anlasmali-noktalar');
+  assert.equal(safeUrlLib.safeHref('mailto:info@sastek.org'), 'mailto:info@sastek.org');
+  assert.equal(safeUrlLib.safeHref('tel:+905551112233'), 'tel:+905551112233');
+
+  // Verify FilterControls.astro no longer builds category options via optionsContainer.innerHTML
+  const filterSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'components', 'ui', 'FilterControls.astro'), 'utf8');
+  assert.equal(filterSrc.includes('optionsContainer.innerHTML ='), false);
+  assert.ok(filterSrc.includes('labelSpan.textContent = label'));
+
+  // Verify dashboard.ts no longer has inline onclick="selectGalleryTag(
+  const dashSrc = fs.readFileSync(path.join(BACKEND_ROOT, 'src', 'admin', 'dashboard.ts'), 'utf8');
+  assert.equal(dashSrc.includes('onclick="selectGalleryTag('), false);
 });

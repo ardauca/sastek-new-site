@@ -430,20 +430,38 @@ function getCategoryLucideSvg(name: string): string {
             if (isSort) return;
             const currentVal = select.value;
             const opts = Array.from(select.options);
-            optionsContainer.innerHTML = opts.map((opt) => {
+            const frag = document.createDocumentFragment();
+            opts.forEach((opt) => {
               const val = opt.value;
               const label = opt.text;
               const isSelected = val === currentVal;
-              return `
-                <button type="button" class="dropdown-option ${isSelected ? 'is-active' : ''}" data-val="${val}" role="option" aria-selected="${isSelected}">
-                  <span class="option-left">
-                    ${renderCategoryLucideSvg(label)}
-                    <span class="option-label">${label}</span>
-                  </span>
-                  <span class="active-indicator">●</span>
-                </button>
-              `;
-            }).join('');
+
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = isSelected ? 'dropdown-option is-active' : 'dropdown-option';
+              btn.dataset.val = val;
+              btn.setAttribute('role', 'option');
+              btn.setAttribute('aria-selected', String(isSelected));
+
+              const left = document.createElement('span');
+              left.className = 'option-left';
+              // renderCategoryLucideSvg returns only static hardcoded SVG literals
+              left.innerHTML = renderCategoryLucideSvg(label);
+
+              const labelSpan = document.createElement('span');
+              labelSpan.className = 'option-label';
+              labelSpan.textContent = label;
+              left.appendChild(labelSpan);
+
+              const dot = document.createElement('span');
+              dot.className = 'active-indicator';
+              dot.textContent = '●';
+
+              btn.appendChild(left);
+              btn.appendChild(dot);
+              frag.appendChild(btn);
+            });
+            optionsContainer.replaceChildren(frag);
             syncUIFromSelect();
           }
         };
