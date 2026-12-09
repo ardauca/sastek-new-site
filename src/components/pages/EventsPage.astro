@@ -3,7 +3,7 @@ import BaseLayout from '../../layouts/BaseLayout.astro';
 import PageHero from '../ui/PageHero.astro';
 import EventCard from '../cards/EventCard.astro';
 import { events as staticEvents } from '../../data/events';
-import type { Locale, EventItem } from '../../types/content';
+import type { Locale, EventItem, EventStatus } from '../../types/content';
 
 interface Props { locale: Locale; }
 const { locale } = Astro.props;
@@ -17,26 +17,28 @@ try {
   if (response.ok) {
     const apiEvents = await response.json();
     if (Array.isArray(apiEvents) && apiEvents.length > 0) {
-      rawEvents = apiEvents.map((e: any) => ({
-        id: String(e.id),
-        slug: e.slug,
-        title: { tr: e.title_tr, en: e.title_en || e.title_tr },
-        summary: { tr: e.summary_tr || '', en: e.summary_en || '' },
-        description: { tr: e.description_tr || '', en: e.description_en || '' },
-        category: { tr: e.category_tr || 'Etkinlik', en: e.category_en || 'Event' },
-        location: { tr: e.location_tr || 'Konum güncellenecek', en: e.location_en || 'To be announced' },
-        image: e.image_url || '/images/events/coffeetalk.png',
-        status: e.status || 'planned',
-        isFeatured: Boolean(e.is_featured),
-        showDetails: Boolean(e.show_details),
-      }));
+      rawEvents = apiEvents
+        .filter((e: any) => e.is_active !== 0 && e.is_active !== false)
+        .map((e: any) => ({
+          id: String(e.id),
+          slug: e.slug,
+          title: { tr: e.title_tr, en: e.title_en || e.title_tr },
+          summary: { tr: e.summary_tr || '', en: e.summary_en || '' },
+          description: { tr: e.description_tr || '', en: e.description_en || '' },
+          category: { tr: e.category_tr || 'Etkinlik', en: e.category_en || 'Event' },
+          location: { tr: e.location_tr || 'Konum güncellenecek', en: e.location_en || 'To be announced' },
+          image: e.image_url || '/images/events/coffeetalk.png',
+          status: (['planned', 'active', 'past'].includes(e.status) ? e.status : 'planned') as EventStatus,
+          isFeatured: Boolean(e.is_featured),
+          showDetails: Boolean(e.show_details),
+        }));
     }
   }
 } catch (e) {
   // Use static fallback
 }
 
-const activeEvents = rawEvents.filter(e => e.status !== 'inactive');
+const activeEvents = rawEvents;
 
 const title = locale === 'tr' ? 'Etkinlikler' : 'Events';
 const desc  = locale === 'tr' ? 'Teknik bilgi, sektör deneyimi ve güçlü bir topluluk için tasarlanan SASTEK etkinlikleri.' : 'SASTEK events designed for technical knowledge, industry experience and a strong community.';

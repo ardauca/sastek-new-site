@@ -31,7 +31,7 @@ try {
 if (!rawSocials.length) {
   rawSocials = staticSocials.map(s => ({
     id: s.id,
-    platform: s.platform,
+    platform: s.icon,
     label: s.label,
     url: s.url,
     icon: s.icon,
@@ -80,7 +80,7 @@ const desc  = locale === 'tr' ? 'SASTEK yönetimi ve sosyal medya hesaplarıyla 
           <div class="social-links" id="contact-social-links">
             {activeSocials.length ? activeSocials.map((social) => (
               <a href={social.url} target="_blank" rel="noreferrer" aria-label={`${social.label} ${locale === 'tr' ? 'sayfasını yeni sekmede aç' : 'opens in a new tab'}`}>
-                <SocialIcon icon={social.icon || social.platform.toLowerCase()} />
+                <SocialIcon icon={social.icon || (social.platform || '').toLowerCase()} />
                 <span>{social.label}</span>
               </a>
             )) : (

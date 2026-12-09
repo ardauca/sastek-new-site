@@ -21,7 +21,7 @@ try {
 if (!rawSocials.length) {
   rawSocials = staticSocials.map(s => ({
     id: s.id,
-    platform: s.platform,
+    platform: s.icon,
     label: s.label,
     url: s.url,
     icon: s.icon,
@@ -47,7 +47,7 @@ const activeSocials = rawSocials.filter((item) => (item.is_active === 1 || item.
       <div class="socials" id="footer-socials-container">
         {activeSocials.length > 0 ? activeSocials.map((item) => (
           <a href={item.url} rel="noreferrer" target="_blank" aria-label={`${item.label} ${locale === 'tr' ? 'sayfasını yeni sekmede aç' : 'opens in a new tab'}`}>
-            <SocialIcon icon={item.icon || item.platform.toLowerCase()} />
+            <SocialIcon icon={item.icon || (item.platform || '').toLowerCase()} />
             <span>{item.label}</span>
           </a>
         )) : <p class="muted small">{locale === 'tr' ? 'Sosyal medya bağlantıları güncellenecek.' : 'Social links will be updated.'}</p>}
