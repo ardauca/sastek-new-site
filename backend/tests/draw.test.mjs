@@ -187,16 +187,20 @@ function createFullSastekTestEnv() {
 }
 
 let drawLib;
+let securityLib;
 let safeUrlLib;
 let workerApp;
 let pagesMiddleware;
+let qrFunction;
 
 test.before(async () => {
   drawLib = await importTsModule(path.join(BACKEND_ROOT, 'src', 'lib', 'draw.ts'));
+  securityLib = await importTsModule(path.join(BACKEND_ROOT, 'src', 'lib', 'security.ts'));
   safeUrlLib = await importTsModule(path.join(REPO_ROOT, 'src', 'lib', 'safeUrl.ts'));
   const workerMod = await importTsModule(path.join(BACKEND_ROOT, 'src', 'index.ts'));
   workerApp = workerMod.default;
   pagesMiddleware = await importTsModule(path.join(REPO_ROOT, 'functions', '_middleware.ts'));
+  qrFunction = await importTsModule(path.join(REPO_ROOT, 'functions', 'q', '[slug].ts'));
 });
 
 async function callWorker(env, executionCtx, reqPath, options = {}) {
@@ -2301,4 +2305,181 @@ test('Security Hardening: safeHref blocks dangerous schemes & protocol-relative 
   // Verify dashboard.ts no longer has inline onclick="selectGalleryTag(
   const dashSrc = fs.readFileSync(path.join(BACKEND_ROOT, 'src', 'admin', 'dashboard.ts'), 'utf8');
   assert.equal(dashSrc.includes('onclick="selectGalleryTag('), false);
+});
+
+test('Paket 3: Atomic auth_rate_limits ON CONFLICT(bucket_key), locked QR protection, shop phone/visibility, admin headers, login revokes dev session & upload validation', async () => {
+  const { db, env, executionCtx } = createFullSastekTestEnv();
+
+  // 1. Verify migrate_v12.sql defines bucket_key as PRIMARY KEY on auth_rate_limits
+  const v12Sql = fs.readFileSync(path.join(BACKEND_ROOT, 'migrate_v12.sql'), 'utf8');
+  assert.match(v12Sql, /CREATE TABLE IF NOT EXISTS auth_rate_limits[\s\S]*bucket_key\s+TEXT\s+PRIMARY KEY/i);
+
+  const tableInfo = await db.prepare('PRAGMA table_info(auth_rate_limits)').all();
+  const bucketCol = (tableInfo.results || []).find((col) => col.name === 'bucket_key');
+  assert.ok(bucketCol && Number(bucketCol.pk) === 1, 'auth_rate_limits.bucket_key must be PRIMARY KEY');
+
+  // Parallel burst against recordRateLimitFailure must increment atomically to 5 and lock
+  const rateCfg = { maxFailures: 5, windowSeconds: 600, lockSeconds: 600 };
+  const burst = await Promise.all(
+    Array.from({ length: 5 }, () => securityLib.recordRateLimitFailure(db, 'test:burst', rateCfg))
+  );
+  assert.equal(burst[burst.length - 1].failedCount, 5);
+  assert.equal(burst[burst.length - 1].locked, true);
+  assert.equal(await securityLib.isRateLimited(db, 'test:burst'), true);
+
+  // Expired window resets failed_count back to 1
+  const expiredTs = Math.floor(Date.now() / 1000) - 700;
+  await db.prepare('UPDATE auth_rate_limits SET first_failed_at = ?, locked_until = NULL WHERE bucket_key = ?')
+    .bind(expiredTs, 'test:burst')
+    .run();
+  const afterWindow = await securityLib.recordRateLimitFailure(db, 'test:burst', rateCfg);
+  assert.equal(afterWindow.failedCount, 1);
+  assert.equal(afterWindow.locked, false);
+
+  // 2. Admin security headers & valid inline JS on login + dashboard
+  const loginPageRes = await callWorker(env, executionCtx, '/admin/');
+  assert.equal(loginPageRes.status, 200);
+  assert.equal(loginPageRes.headers.get('x-frame-options'), 'DENY');
+  assert.equal(loginPageRes.headers.get('content-security-policy'), "frame-ancestors 'none'");
+  assert.equal(loginPageRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(loginPageRes.headers.get('referrer-policy'), 'no-referrer');
+  const loginHtml = await loginPageRes.text();
+  const loginScript = loginHtml.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(loginScript && loginScript[1]);
+  assert.doesNotThrow(() => new Function(loginScript[1]), 'loginPage inline script must be valid JS');
+
+  const dashPageRes = await callWorker(env, executionCtx, '/admin/dashboard');
+  assert.equal(dashPageRes.status, 200);
+  assert.equal(dashPageRes.headers.get('x-frame-options'), 'DENY');
+  assert.equal(dashPageRes.headers.get('content-security-policy'), "frame-ancestors 'none'");
+  assert.equal(dashPageRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(dashPageRes.headers.get('referrer-policy'), 'no-referrer');
+  const dashHtml = await dashPageRes.text();
+  const dashScript = dashHtml.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(dashScript && dashScript[1]);
+  assert.doesNotThrow(() => new Function(dashScript[1]), 'dashboardPage inline script must be valid JS');
+
+  // 3. Re-login server-side revokes existing dev_mode_token in dev_sessions
+  const authCookie = await setupAndLoginAdmin(env, executionCtx);
+  const fullDevCookie = await unlockDeveloperMode(env, executionCtx, authCookie, '4829');
+  const devOnlyCookie = fullDevCookie.split('; ').find((c) => c.startsWith('dev_mode_token='));
+  assert.ok(devOnlyCookie);
+
+  const reloginRes = await callWorker(env, executionCtx, '/api/auth/login', {
+    method: 'POST',
+    cookie: devOnlyCookie,
+    body: { username: 'sastek_admin', password: 'StrongPassword123!' },
+  });
+  assert.equal(reloginRes.status, 200);
+  const newAuthCookie = (reloginRes.headers.get('set-cookie') || '').match(/auth_token=[^;]+/)?.[0];
+  assert.ok(newAuthCookie);
+
+  // Old dev_mode_token must now be rejected (403) because dev_sessions row was revoked on re-login
+  const oldDevAttempt = await callWorker(env, executionCtx, '/api/shops', {
+    method: 'POST',
+    cookie: `${newAuthCookie}; ${devOnlyCookie}`,
+    body: { name: 'Should Fail' },
+  });
+  assert.equal(oldDevAttempt.status, 403);
+  assert.equal((await oldDevAttempt.json()).code, 'DEV_PIN_REQUIRED');
+
+  const freshDevCookie = await unlockDeveloperMode(env, executionCtx, newAuthCookie, '4829');
+
+  // 4. Locked QR protection (PUT & bulk-status) + unlocked QR still works
+  await db.prepare(`
+    INSERT INTO qr_codes (slug, target_url, title, is_active, is_locked)
+    VALUES ('locked-card', 'https://sastek.org/anlasmali-noktalar', 'Kilitli Kart', 1, 1),
+           ('free-qr', 'https://sastek.org/etkinlikler', 'Serbest QR', 1, 0)
+  `).run();
+  const lockedRow = await db.prepare("SELECT id FROM qr_codes WHERE slug = 'locked-card'").first();
+  const freeRow = await db.prepare("SELECT id FROM qr_codes WHERE slug = 'free-qr'").first();
+
+  // Allowed: updating title/target_url on locked QR
+  const okUpdateLocked = await callWorker(env, executionCtx, `/api/qr/${lockedRow.id}`, {
+    method: 'PUT',
+    cookie: freshDevCookie,
+    body: { title: 'Kilitli Kart Güncel', target_url: 'https://sastek.org/sponsorlar' },
+  });
+  assert.equal(okUpdateLocked.status, 200);
+
+  // Blocked (403): changing slug, deactivating, or unlocking via PUT
+  const badSlug = await callWorker(env, executionCtx, `/api/qr/${lockedRow.id}`, {
+    method: 'PUT',
+    cookie: freshDevCookie,
+    body: { slug: 'tampered-slug' },
+  });
+  assert.equal(badSlug.status, 403);
+
+  const badDeactivate = await callWorker(env, executionCtx, `/api/qr/${lockedRow.id}`, {
+    method: 'PUT',
+    cookie: freshDevCookie,
+    body: { is_active: 0 },
+  });
+  assert.equal(badDeactivate.status, 403);
+
+  const badUnlock = await callWorker(env, executionCtx, `/api/qr/${lockedRow.id}`, {
+    method: 'PUT',
+    cookie: freshDevCookie,
+    body: { is_locked: 0 },
+  });
+  assert.equal(badUnlock.status, 403);
+
+  // Bulk deactivate protects locked QR while deactivating unlocked QR
+  const bulkDeact = await callWorker(env, executionCtx, '/api/qr/bulk-status', {
+    method: 'POST',
+    cookie: freshDevCookie,
+    body: { ids: [lockedRow.id, freeRow.id], is_active: 0 },
+  });
+  assert.equal(bulkDeact.status, 200);
+  const bulkJson = await bulkDeact.json();
+  assert.equal(bulkJson.count, 1);
+  assert.equal(bulkJson.locked_skipped, 1);
+  const lockedAfter = await db.prepare('SELECT is_active, slug, is_locked FROM qr_codes WHERE id = ?').bind(lockedRow.id).first();
+  const freeAfter = await db.prepare('SELECT is_active FROM qr_codes WHERE id = ?').bind(freeRow.id).first();
+  assert.equal(Number(lockedAfter.is_active), 1);
+  assert.equal(lockedAfter.slug, 'locked-card');
+  assert.equal(Number(freeAfter.is_active), 0);
+
+  // 5. Public GET /api/shops/:id hides inactive shops; PUT /api/shops/:id preserves omitted phone
+  await db.prepare(`
+    INSERT INTO shops (name, discount, phone, is_active)
+    VALUES ('Aktif Kafe', '%10', '05551112233', 1),
+           ('Pasif Kafe', '%20', '05559998877', 0)
+  `).run();
+  const activeShop = await db.prepare("SELECT id FROM shops WHERE name = 'Aktif Kafe'").first();
+  const passiveShop = await db.prepare("SELECT id FROM shops WHERE name = 'Pasif Kafe'").first();
+
+  assert.equal((await callWorker(env, executionCtx, `/api/shops/${passiveShop.id}`)).status, 404);
+  assert.equal((await callWorker(env, executionCtx, `/api/shops/${activeShop.id}`)).status, 200);
+
+  const shopEditRes = await callWorker(env, executionCtx, `/api/shops/${activeShop.id}`, {
+    method: 'PUT',
+    cookie: freshDevCookie,
+    body: { name: 'Aktif Kafe Güncel', discount: '%15' },
+  });
+  assert.equal(shopEditRes.status, 200);
+  const editedShop = await db.prepare('SELECT name, phone FROM shops WHERE id = ?').bind(activeShop.id).first();
+  assert.equal(editedShop.name, 'Aktif Kafe Güncel');
+  assert.equal(editedShop.phone, '05551112233');
+
+  // 6. Upload non-File form field returns 400 instead of 500
+  const textFd = new FormData();
+  textFd.append('folder', 'gallery');
+  textFd.append('file', 'not-a-file-string');
+  const badUpload = await callWorker(env, executionCtx, '/api/upload', {
+    method: 'POST',
+    cookie: freshDevCookie,
+    rawBody: textFd,
+  });
+  assert.equal(badUpload.status, 400);
+
+  // 7. Cloudflare Pages /q/[slug].ts exports onRequestHead & sets no-store on errors
+  assert.equal(typeof qrFunction.onRequestGet, 'function');
+  assert.equal(typeof qrFunction.onRequestHead, 'function');
+  const invalidQrHead = await qrFunction.onRequestHead({
+    request: new Request('https://sastek.org/q/', { method: 'HEAD' }),
+    params: { slug: '' },
+  });
+  assert.equal(invalidQrHead.status, 400);
+  assert.match(invalidQrHead.headers.get('cache-control') || '', /no-store/);
 });

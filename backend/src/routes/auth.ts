@@ -90,7 +90,17 @@ authRoutes.post('/login', async (c) => {
     path: '/',
   });
 
-  // Always clear any stale dev_mode_token on fresh login (Presentation Mode is default)
+  // Always revoke & clear any stale dev_mode_token on fresh login (Presentation Mode is default)
+  const existingDevToken = getCookie(c, 'dev_mode_token');
+  if (existingDevToken) {
+    const devPayload = await verifyScopedJwt<DevModeTokenPayload>(existingDevToken, c.env.JWT_SECRET);
+    if (devPayload?.jti) {
+      await c.env.DB.prepare("UPDATE dev_sessions SET revoked_at = datetime('now') WHERE jti = ? AND revoked_at IS NULL")
+        .bind(devPayload.jti)
+        .run();
+    }
+  }
+
   deleteCookie(c, 'dev_mode_token', {
     path: '/',
     httpOnly: true,

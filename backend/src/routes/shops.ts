@@ -25,9 +25,9 @@ shopRoutes.get('/categories', async (c) => {
   return c.json(cats.results);
 });
 
-// GET /api/shops/:id — single shop
+// GET /api/shops/:id — single active shop
 shopRoutes.get('/:id', async (c) => {
-  const shop = await c.env.DB.prepare('SELECT * FROM shops WHERE id = ?')
+  const shop = await c.env.DB.prepare('SELECT * FROM shops WHERE id = ? AND is_active = 1')
     .bind(c.req.param('id'))
     .first<Shop>();
   if (!shop) return c.json({ error: 'Not found' }, 404);
@@ -91,6 +91,7 @@ shopRoutes.put('/:id', requireAuth(), async (c) => {
   const isFeatured = data.is_featured !== undefined ? (Number(data.is_featured) === 1 ? 1 : 0) : null;
   const showOnMap = data.show_on_map !== undefined ? (Number(data.show_on_map) === 1 ? 1 : 0) : null;
   const isVerified = data.is_verified !== undefined ? (Number(data.is_verified) === 1 ? 1 : 0) : null;
+  const hasPhone = Object.prototype.hasOwnProperty.call(data, 'phone');
 
   await c.env.DB.prepare(`
     UPDATE shops SET
@@ -102,7 +103,7 @@ shopRoutes.put('/:id', requireAuth(), async (c) => {
       logo_url = ?,
       website = ?,
       address = ?,
-      phone = ?,
+      phone = CASE WHEN ? = 1 THEN ? ELSE phone END,
       lat = ?,
       lng = ?,
       map_url = ?,
@@ -122,6 +123,7 @@ shopRoutes.put('/:id', requireAuth(), async (c) => {
     data.logo_url ?? null,
     data.website ?? null,
     data.address ?? null,
+    hasPhone ? 1 : 0,
     data.phone ?? null,
     data.lat ?? null,
     data.lng ?? null,

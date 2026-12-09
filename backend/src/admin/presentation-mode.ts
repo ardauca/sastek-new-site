@@ -545,14 +545,20 @@ function renderPresentationStage() {
       active.current_round_draw_status !== 'canceled';
 
     if (roundStatus === 'open') {
-      const canStart = entryCount > 0;
+      const eligibleCount = Number(active.current_round_remaining_eligible ?? entryCount);
+      const canStart = eligibleCount > 0;
+      const excludedCount = Math.max(0, entryCount - eligibleCount);
+      const countSubHtml = excludedCount > 0
+        ? \`<div style="font-size:.76rem;color:#94a3b8;margin-top:6px;">Toplam \${entryCount} bilet • \${excludedCount} bilet bu oturumda daha önce kazandı</div>\`
+        : '';
       card.innerHTML = \`
         <div class="presentation-status-pill is-live">● KATILIM AÇIK</div>
         <h2 class="presentation-session-title">\${escapeHtml(active.name)}</h2>
         <p class="presentation-session-sub">\${roundNum}. Katılım Dönemi • QR ile canlı katılım devam ediyor</p>
         <div class="presentation-count-box">
-          <div class="presentation-metric-label">TOPLAM KATILIM</div>
-          <div class="presentation-metric-value">\${entryCount} <span style="font-size:.52em;font-weight:600;color:#94a3b8;">BİLET</span></div>
+          <div class="presentation-metric-label">\${excludedCount > 0 ? 'UYGUN KATILIM' : 'TOPLAM KATILIM'}</div>
+          <div class="presentation-metric-value">\${eligibleCount} <span style="font-size:.52em;font-weight:600;color:#94a3b8;">BİLET</span></div>
+          \${countSubHtml}
         </div>
         <div class="presentation-stage-actions">
           <button
@@ -660,13 +666,12 @@ function openPresentationStartDrawModal() {
   if (!active) return;
   const isRepeat = active.current_round_status === 'completed';
   if (active.current_round_status !== 'open' && !isRepeat) return;
-  const count = isRepeat
-    ? Number(active.current_round_remaining_eligible ?? 0)
-    : Number(active.current_entry_count || 0);
+  const totalEntryCount = Number(active.current_entry_count || 0);
+  const count = Number(active.current_round_remaining_eligible ?? totalEntryCount);
   if (count <= 0) {
     toast(
-      isRepeat
-        ? 'Bu dönemdeki tüm biletler zaten kazandı'
+      (isRepeat || totalEntryCount > 0)
+        ? 'Bu dönemdeki tüm biletler bu oturumda zaten kazandı'
         : 'Katılımcı havuzu boşken çekiliş başlatılamaz',
       'error'
     );
@@ -828,11 +833,12 @@ async function switchToDeveloperMode() {
 
 async function switchToPresentationMode(options = {}) {
   const skipLoad = Boolean(options.skipLoad);
+  const forceRevokeDev = Boolean(options.forceRevokeDev);
   const wasDeveloper = currentAdminMode === 'developer';
   currentAdminMode = 'presentation';
   presentationSubView = 'home';
 
-  if (wasDeveloper) {
+  if (wasDeveloper || forceRevokeDev) {
     fetch('/api/draw/admin/exit-dev-mode', { method: 'POST', credentials: 'include' }).catch(() => {});
   }
 

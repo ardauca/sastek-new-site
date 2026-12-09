@@ -31,11 +31,20 @@ uploadRoutes.get('/file/:key{.+}', async (c) => {
 
 // POST /api/upload — Upload new file to R2 (validated via real magic bytes, NOT client MIME header)
 uploadRoutes.post('/', requireAuth(), async (c) => {
-  const form = await c.req.formData();
-  const file = form.get('file') as File | null;
-  const folder = (form.get('folder') as string | null) ?? 'gallery';
+  let form: FormData;
+  try {
+    form = await c.req.formData();
+  } catch {
+    return c.json({ error: 'Invalid multipart form data' }, 400);
+  }
+  const rawFile = form.get('file');
+  const rawFolder = form.get('folder');
+  const folder = typeof rawFolder === 'string' && rawFolder ? rawFolder : 'gallery';
 
-  if (!file) return c.json({ error: 'No file provided' }, 400);
+  if (!rawFile || typeof rawFile === 'string' || typeof (rawFile as File).arrayBuffer !== 'function') {
+    return c.json({ error: 'No file provided' }, 400);
+  }
+  const file = rawFile as File;
   if (file.size === 0 || file.size > MAX_SIZE) {
     return c.json({ error: 'File exceeds 5 MB limit' }, 400);
   }

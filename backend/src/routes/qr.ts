@@ -123,6 +123,17 @@ qrRoutes.put('/:id', requireAuth(), async (c) => {
   if (!title) {
     return c.json({ error: 'QR başlığı zorunludur' }, 400);
   }
+  if (existing.is_locked) {
+    if (data.slug !== undefined && slug !== existing.slug) {
+      return c.json({ error: 'Kilitli QR kodunun slug değeri değiştirilemez. Önce kilidini açın.' }, 403);
+    }
+    if (data.is_active !== undefined && isActive === 0) {
+      return c.json({ error: 'Kilitli QR kodu pasife alınamaz. Önce kilidini açın.' }, 403);
+    }
+    if (data.is_locked !== undefined && isLocked === 0) {
+      return c.json({ error: 'QR kilidi yalnızca kilit değiştirme işlemiyle açılabilir.' }, 403);
+    }
+  }
   if (!isValidSlugFormat(slug)) {
     return c.json({ error: 'Geçersiz slug. Yalnızca küçük harf, rakam ve tire (-) içerebilir (maks. 64 karakter)' }, 400);
   }
@@ -189,18 +200,40 @@ qrRoutes.delete('/:id', requireAuth(), async (c) => {
   return c.json({ ok: true });
 });
 
-// POST /api/qr/bulk-status — Bulk toggle active/inactive
+// POST /api/qr/bulk-status — Bulk toggle active/inactive (protects locked QRs from deactivation)
 qrRoutes.post('/bulk-status', requireAuth(), async (c) => {
   const { ids, is_active } = await c.req.json<{ ids: number[]; is_active: number }>();
   if (!Array.isArray(ids) || !ids.length) return c.json({ error: 'IDs required' }, 400);
 
   const status = is_active ? 1 : 0;
   const placeholders = ids.map(() => '?').join(',');
+
+  if (status === 0) {
+    const rows = await c.env.DB.prepare(`SELECT id, is_locked FROM qr_codes WHERE id IN (${placeholders})`)
+      .bind(...ids)
+      .all<{ id: number; is_locked: number }>();
+    const results = rows.results || [];
+    const unlockedIds = results.filter(r => !r.is_locked).map(r => r.id);
+    const lockedCount = results.filter(r => Boolean(r.is_locked)).length;
+
+    if (unlockedIds.length > 0) {
+      const updPlaceholders = unlockedIds.map(() => '?').join(',');
+      await c.env.DB.prepare(`UPDATE qr_codes SET is_active = 0, updated_at = datetime('now') WHERE id IN (${updPlaceholders})`)
+        .bind(...unlockedIds)
+        .run();
+    }
+
+    const message = lockedCount > 0
+      ? `${unlockedIds.length} QR pasife alındı, ${lockedCount} kilitli QR korundu.`
+      : `${unlockedIds.length} QR pasife alındı.`;
+    return c.json({ ok: true, count: unlockedIds.length, locked_skipped: lockedCount, message });
+  }
+
   await c.env.DB.prepare(`UPDATE qr_codes SET is_active = ?, updated_at = datetime('now') WHERE id IN (${placeholders})`)
     .bind(status, ...ids)
     .run();
 
-  return c.json({ ok: true, count: ids.length });
+  return c.json({ ok: true, count: ids.length, locked_skipped: 0 });
 });
 
 // POST /api/qr/bulk-delete — Bulk delete QR codes with lock safety

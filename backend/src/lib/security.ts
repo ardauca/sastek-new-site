@@ -97,35 +97,53 @@ export async function recordRateLimitFailure(
   cfg: DistributedRateLimitConfig
 ): Promise<{ locked: boolean; failedCount: number }> {
   const nowSec = Math.floor(Date.now() / 1000);
-  const existing = await db
-    .prepare('SELECT failed_count, first_failed_at, locked_until FROM auth_rate_limits WHERE bucket_key = ? LIMIT 1')
-    .bind(bucketKey)
-    .first<{ failed_count: number; first_failed_at: number; locked_until: number | null }>();
+  const lockUntilTs = nowSec + cfg.lockSeconds;
 
-  let failedCount = 1;
-  let firstFailedAt = nowSec;
-
-  if (existing && nowSec - existing.first_failed_at <= cfg.windowSeconds) {
-    failedCount = Number(existing.failed_count || 0) + 1;
-    firstFailedAt = existing.first_failed_at;
-  }
-
-  const lockedUntil = failedCount >= cfg.maxFailures ? nowSec + cfg.lockSeconds : null;
-
-  await db
+  const row = await db
     .prepare(`
       INSERT INTO auth_rate_limits (bucket_key, failed_count, first_failed_at, locked_until, updated_at)
-      VALUES (?, ?, ?, ?, datetime('now'))
+      VALUES (?, 1, ?, CASE WHEN 1 >= ? THEN ? ELSE NULL END, datetime('now'))
       ON CONFLICT(bucket_key) DO UPDATE SET
-        failed_count = excluded.failed_count,
-        first_failed_at = excluded.first_failed_at,
-        locked_until = excluded.locked_until,
+        failed_count = CASE
+          WHEN (? - auth_rate_limits.first_failed_at) <= ? THEN auth_rate_limits.failed_count + 1
+          ELSE 1
+        END,
+        first_failed_at = CASE
+          WHEN (? - auth_rate_limits.first_failed_at) <= ? THEN auth_rate_limits.first_failed_at
+          ELSE ?
+        END,
+        locked_until = CASE
+          WHEN (
+            CASE
+              WHEN (? - auth_rate_limits.first_failed_at) <= ? THEN auth_rate_limits.failed_count + 1
+              ELSE 1
+            END
+          ) >= ? THEN ?
+          ELSE NULL
+        END,
         updated_at = datetime('now')
+      RETURNING failed_count, locked_until
     `)
-    .bind(bucketKey, failedCount, firstFailedAt, lockedUntil)
-    .run();
+    .bind(
+      bucketKey,
+      nowSec,
+      cfg.maxFailures,
+      lockUntilTs,
+      nowSec,
+      cfg.windowSeconds,
+      nowSec,
+      cfg.windowSeconds,
+      nowSec,
+      nowSec,
+      cfg.windowSeconds,
+      cfg.maxFailures,
+      lockUntilTs
+    )
+    .first<{ failed_count: number; locked_until: number | null }>();
 
-  return { locked: lockedUntil !== null, failedCount };
+  const failedCount = Number(row?.failed_count ?? 1);
+  const locked = Boolean(row?.locked_until && Number(row.locked_until) > nowSec);
+  return { locked, failedCount };
 }
 
 export async function clearRateLimit(db: D1Database, bucketKey: string): Promise<void> {

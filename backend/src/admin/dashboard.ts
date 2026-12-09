@@ -1600,7 +1600,7 @@ function openShopModal(shop = null) {
   document.getElementById('shopFeatured').value = String(shop?.is_featured ?? 0);
   document.getElementById('shopShowOnMap').value = String(shop?.show_on_map ?? 1);
   document.getElementById('shopVerified').value = String(shop?.is_verified ?? 1);
-  document.getElementById('shopOrderNum').value = shop?.order_num || 1;
+  document.getElementById('shopOrderNum').value = shop?.order_num ?? 1;
   document.getElementById('shopMapUrl').value = shop?.map_url || '';
   document.getElementById('shopLogoUrl').value = shop?.logo_url || '';
   document.getElementById('shopWebsite').value = shop?.website || '';
@@ -1848,7 +1848,7 @@ function openTeamModal(m = null) {
   document.getElementById('teamRoleEn').value = m?.role_en || '';
   document.getElementById('teamEmail').value = m?.email || '';
   document.getElementById('teamLinkedin').value = m?.linkedin_url || '';
-  document.getElementById('teamOrder').value = m?.order_num || 1;
+  document.getElementById('teamOrder').value = m?.order_num ?? 1;
   document.getElementById('teamActive').value = String(m?.is_active ?? 1);
   openModal('teamModal');
 }
@@ -2029,7 +2029,7 @@ function openSocialModal(s = null) {
   document.getElementById('socialPlatform').value = s?.platform || '';
   document.getElementById('socialLabel').value = s?.label || '';
   document.getElementById('socialUrl').value = s?.url || '';
-  document.getElementById('socialOrder').value = s?.order_num || 1;
+  document.getElementById('socialOrder').value = s?.order_num ?? 1;
   document.getElementById('socialActive').value = String(s?.is_active ?? 1);
   openModal('socialModal');
 }
@@ -2315,17 +2315,24 @@ async function submitGalleryModal() {
       for (const file of files) {
         try {
           const url = await uploadFile(file, 'gallery');
-          await fetch('/api/gallery', {
+          const res = await fetch('/api/gallery', {
             method: 'POST', credentials: 'include',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ url, event_tag: tag || null, file_size: file.size }),
           });
+          if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            toast('Kayıt hatası: ' + (errData.error || 'Galeriye eklenemedi'), 'error');
+            continue;
+          }
           ok++;
         } catch (e) { toast('Yükleme hatası: ' + (e.message || ''), 'error'); }
       }
-      closeModal('galleryModal');
-      toast(\`\${ok} fotoğraf yüklendi ✓\`);
-      loadGallery();
+      if (ok > 0) {
+        closeModal('galleryModal');
+        toast(\`\${ok} fotoğraf yüklendi ✓\`);
+        loadGallery();
+      }
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = 'Yükle'; }
     }
@@ -2629,7 +2636,7 @@ ${presentationModeScript}
 checkAuth().then(async (authenticated) => {
   if (!authenticated) return;
   const hasStageHash = Boolean(window.location.hash && window.location.hash.startsWith('#draw-stage='));
-  await switchToPresentationMode({ skipLoad: hasStageHash });
+  await switchToPresentationMode({ skipLoad: hasStageHash, forceRevokeDev: true });
   if (hasStageHash) {
     await restoreDrawStageFromUrlHash();
   }

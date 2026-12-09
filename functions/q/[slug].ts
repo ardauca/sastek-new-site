@@ -7,11 +7,16 @@ interface PagesFunctionContext {
   params: Record<string, string | string[]>;
 }
 
-export async function onRequestGet(context: PagesFunctionContext): Promise<Response> {
+const NO_STORE_CACHE = 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0';
+
+async function handleQrRequest(context: PagesFunctionContext, isHead: boolean): Promise<Response> {
   const rawSlug = context.params.slug;
   const slug = Array.isArray(rawSlug) ? rawSlug[0] : rawSlug;
   if (!slug || typeof slug !== 'string') {
-    return new Response('Geçersiz QR bağlantısı', { status: 400 });
+    return new Response(isHead ? null : 'Geçersiz QR bağlantısı', {
+      status: 400,
+      headers: { 'Cache-Control': NO_STORE_CACHE },
+    });
   }
 
   const backendUrl = `https://admin.sastek.org/q/${encodeURIComponent(slug)}`;
@@ -36,21 +41,33 @@ export async function onRequestGet(context: PagesFunctionContext): Promise<Respo
           status: 302,
           headers: {
             'Location': targetLocation,
-            'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0'
+            'Cache-Control': NO_STORE_CACHE
           }
         });
       }
     }
 
-    // Pass through 404 or other responses (custom 404 UI)
-    const body = await backendRes.text();
+    // Pass through 404 or other responses (custom 404 UI) with no-store cache control
+    const body = isHead ? null : await backendRes.text();
     return new Response(body, {
       status: backendRes.status,
       headers: {
-        'Content-Type': backendRes.headers.get('Content-Type') || 'text/html; charset=utf-8'
+        'Content-Type': backendRes.headers.get('Content-Type') || 'text/html; charset=utf-8',
+        'Cache-Control': NO_STORE_CACHE
       }
     });
   } catch (err) {
-    return new Response('QR yönlendirme servisine ulaşılamadı', { status: 502 });
+    return new Response(isHead ? null : 'QR yönlendirme servisine ulaşılamadı', {
+      status: 502,
+      headers: { 'Cache-Control': NO_STORE_CACHE },
+    });
   }
+}
+
+export async function onRequestGet(context: PagesFunctionContext): Promise<Response> {
+  return handleQrRequest(context, false);
+}
+
+export async function onRequestHead(context: PagesFunctionContext): Promise<Response> {
+  return handleQrRequest(context, true);
 }

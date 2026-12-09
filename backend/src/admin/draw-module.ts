@@ -1306,8 +1306,8 @@ function renderDrawSessionDetail(data) {
     ? \`\${selected_round.round_number}. Dönem\`
     : '—';
   document.getElementById('drawKpiEntryCount').textContent =
-    roundStatus === 'completed' && completedCount > 0
-      ? \`\${total_entries_in_round || 0} (Kalan: \${remainingCount})\`
+    (remainingCount !== (total_entries_in_round || 0) || (roundStatus === 'completed' && completedCount > 0))
+      ? \`\${total_entries_in_round || 0} (Uygun: \${remainingCount})\`
       : String(total_entries_in_round || 0);
 
   // Result banner if real draw exists on selected round
@@ -1358,10 +1358,12 @@ function renderDrawSessionDetail(data) {
       <button class="btn btn-primary" onclick="selectAndActivateDrawSession(\${session.id})">⚡ Bu Oturumu Aktif Et</button>
     \`;
   } else if (roundStatus === 'open') {
-    const canDraw = (total_entries_in_round || 0) > 0;
+    const canDraw = remainingCount > 0;
     hintEl.textContent = canDraw
       ? 'Katılım devam ediyor. Çekilişi başlattığınızda katılım kapanır ve çark ekranına geçilir.'
-      : 'Henüz bilet kaydı yok. Çekiliş başlatabilmek için en az 1 katılımcı kaydı gereklidir.';
+      : ((total_entries_in_round || 0) > 0
+          ? 'Bu dönemdeki tüm biletler bu oturumda zaten kazandı. Çekiliş için yeni bilet kaydı bekleniyor.'
+          : 'Henüz bilet kaydı yok. Çekiliş başlatabilmek için en az 1 katılımcı kaydı gereklidir.');
     btnsEl.innerHTML = \`
       <button class="btn btn-primary" \${!canDraw ? 'disabled style="opacity:.45;cursor:not-allowed"' : ''} onclick="openStartRealDrawModal()">🎯 Gerçek Çekilişi Başlat</button>
     \`;
@@ -1468,13 +1470,12 @@ function selectLatestRound() {
 function openStartRealDrawModal() {
   if (!currentDrawDetailData?.session || !currentDrawDetailData?.selected_round) return;
   const isRepeat = currentDrawDetailData.selected_round.status === 'completed';
-  const count = isRepeat
-    ? Number(currentDrawDetailData.remaining_eligible_count ?? 0)
-    : Number(currentDrawDetailData.total_entries_in_round || 0);
+  const totalInRound = Number(currentDrawDetailData.total_entries_in_round || 0);
+  const count = Number(currentDrawDetailData.remaining_eligible_count ?? totalInRound);
   if (count <= 0) {
     toast(
-      isRepeat
-        ? 'Bu dönemdeki tüm biletler zaten kazandı'
+      (isRepeat || totalInRound > 0)
+        ? 'Bu dönemdeki tüm biletler bu oturumda zaten kazandı'
         : 'Katılımcı havuzu boşken çekiliş başlatılamaz',
       'error'
     );

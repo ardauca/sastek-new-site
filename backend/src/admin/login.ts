@@ -124,20 +124,38 @@ export const loginPage = `<!DOCTYPE html>
       btn.textContent = 'Giriş yapılıyor...';
       err.classList.remove('visible');
 
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({
-          username: document.getElementById('username').value,
-          password: document.getElementById('password').value,
-        }),
-      });
+      try {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            username: document.getElementById('username').value,
+            password: document.getElementById('password').value,
+          }),
+        });
 
-      if (res.ok) {
-        window.location.href = '/admin/dashboard';
-      } else {
+        if (res.ok) {
+          window.location.href = '/admin/dashboard';
+          return;
+        }
+
+        let errMsg = res.status === 429
+          ? 'Çok fazla hatalı deneme. Lütfen daha sonra tekrar deneyin.'
+          : 'Kullanıcı adı veya şifre hatalı.';
+        try {
+          const data = await res.json();
+          if (data && typeof data.error === 'string' && data.error.trim() && res.status !== 401) {
+            errMsg = data.error;
+          }
+        } catch {}
+
+        err.textContent = errMsg;
         err.classList.add('visible');
+      } catch {
+        err.textContent = 'Sunucuya bağlanılamadı. Lütfen tekrar deneyin.';
+        err.classList.add('visible');
+      } finally {
         btn.disabled = false;
         btn.textContent = 'Giriş Yap';
       }
