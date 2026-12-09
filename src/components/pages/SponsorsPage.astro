@@ -2,6 +2,7 @@
 import BaseLayout from '../../layouts/BaseLayout.astro';
 import PageHero from '../ui/PageHero.astro';
 import { sponsors as staticSponsors } from '../../data/sponsors';
+import { safeExternalHref } from '../../lib/safeUrl';
 import type { Locale } from '../../types/content';
 
 interface Props { locale: Locale; }
@@ -95,8 +96,9 @@ const desc  = locale === 'tr' ? 'Öğrencilerin teknolojiyle buluşmasına katk�
                   const inner = (
                     <img src={logo} alt={`${sponsor.name} logo`} loading="lazy" />
                   );
-                  return sponsor.website ? (
-                    <a href={sponsor.website} target="_blank" rel="noopener noreferrer" class="sponsor-link-box" title={sponsor.name}>
+                  const safeSite = safeExternalHref(sponsor.website);
+                  return safeSite !== '#' ? (
+                    <a href={safeSite} target="_blank" rel="noopener noreferrer" class="sponsor-link-box" title={sponsor.name}>
                       {inner}
                     </a>
                   ) : (
@@ -125,6 +127,8 @@ const desc  = locale === 'tr' ? 'Öğrencilerin teknolojiyle buluşmasına katk�
 </BaseLayout>
 
 <script>
+  import { safeExternalHref } from '../../lib/safeUrl';
+
   (async () => {
     const root = document.querySelector<HTMLElement>('[data-sponsors-root]');
     if (!root) return;
@@ -194,13 +198,7 @@ const desc  = locale === 'tr' ? 'Öğrencilerin teknolojiyle buluşmasına katk�
               let logo = sponsor.logo_url || '';
               if (logo.startsWith('/images/')) logo = 'https://sastek.org' + logo;
               const imgHtml = `<img src="${escapeHtml(logo)}" alt="${escapeHtml(sponsor.name)} logo" loading="lazy" />`;
-              const safeSite = (() => {
-                if (typeof sponsor.website !== 'string') return '#';
-                const c = sponsor.website.trim().replace(/[\u0000-\u001F\u007F]+/g, '');
-                if (!c || c.startsWith('//') || c.startsWith('/\\') || c.startsWith('\\')) return '#';
-                const l = c.toLowerCase();
-                return (l.startsWith('https://') || l.startsWith('http://')) ? c : '#';
-              })();
+              const safeSite = safeExternalHref(sponsor.website);
               if (safeSite !== '#') {
                 return `<a href="${escapeHtml(safeSite)}" target="_blank" rel="noopener noreferrer" class="sponsor-link-box" title="${escapeHtml(sponsor.name)}">${imgHtml}</a>`;
               }

@@ -7,7 +7,10 @@ export default defineConfig({
   output: 'static',
   integrations: [
     sitemap({
-      filter: (page) => !page.includes('/cekilis'),
+      filter: (page) =>
+        !page.includes('/cekilis') &&
+        !page.includes('/etkinlikler/detay') &&
+        !page.includes('/en/events/detail'),
     }),
   ],
   vite: { plugins: [tailwindcss()] },

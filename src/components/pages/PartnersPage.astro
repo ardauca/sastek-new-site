@@ -5,6 +5,7 @@ import FilterControls from '../ui/FilterControls.astro';
 import PartnerCard from '../cards/PartnerCard.astro';
 import { partners as staticPartners } from '../../data/partners';
 import { t } from '../../lib/content';
+import { safeJsonForScript } from '../../lib/safeUrl';
 import type { Locale, Partner } from '../../types/content';
 
 interface Props { locale: Locale; }
@@ -200,12 +201,14 @@ const labels = locale === 'tr' ? {
         <a class="btn btn-primary" href={locale === 'tr' ? '/iletisim' : '/en/contact'}>{locale === 'tr' ? 'İletişime Geçin' : 'Contact Us'}</a>
       </div>
 
-      <script is:inline type="application/json" id="partners-map-data" set:html={JSON.stringify({ partners: mapPartners, labels })} />
+      <script is:inline type="application/json" id="partners-map-data" set:html={safeJsonForScript({ partners: mapPartners, labels })} />
     </div>
   </section>
 </BaseLayout>
 
 <script>
+  import { safeHref } from '../../lib/safeUrl';
+
   const root = document.querySelector<HTMLElement>('[data-partners-view]');
   const buttons = root?.querySelectorAll<HTMLButtonElement>('[data-view-button]');
   const panels = root?.querySelectorAll<HTMLElement>('[data-view-panel]');
@@ -359,16 +362,6 @@ const labels = locale === 'tr' ? {
     });
   }
 
-  function safeHref(raw: unknown): string {
-    if (typeof raw !== 'string') return '#';
-    const cleaned = raw.trim().replace(/[\u0000-\u001F\u007F]+/g, '');
-    if (!cleaned || cleaned.startsWith('//') || cleaned.startsWith('/\\') || cleaned.startsWith('\\')) return '#';
-    if (cleaned.startsWith('/')) return cleaned;
-    const lower = cleaned.toLowerCase();
-    if (lower.startsWith('https://') || lower.startsWith('http://') || lower.startsWith('mailto:') || lower.startsWith('tel:')) return cleaned;
-    return '#';
-  }
-
   function popupHtml(partner: any) {
     const safeMapUrl = partner.mapUrl ? safeHref(partner.mapUrl) : '#';
     const mapsButton = safeMapUrl !== '#' ? `<a class="popup-map-link" href="${escapeHtml(safeMapUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(labels.openMaps || 'Open in Maps')}</a>` : '';
@@ -483,10 +476,11 @@ const labels = locale === 'tr' ? {
 
     mapPartners = allMapPartners.filter((p: any) => {
       const pCat = (p.category || '').toLowerCase();
+      const pCatSearch = normalizeQuery(p.category || '');
       const pName = normalizeQuery(p.name || '');
       const pLoc = normalizeQuery(p.location || '');
       const pOffer = normalizeQuery(p.discount || '');
-      const pSearch = `${pName} ${pLoc} ${pCat} ${pOffer}`;
+      const pSearch = `${pName} ${pLoc} ${pCatSearch} ${pOffer}`;
 
       const matchesTerm = !term || pSearch.includes(term);
       const matchesCat = !selectedCat || pCat === selectedCat;

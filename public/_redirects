@@ -3,3 +3,7 @@
 https://www.sastek.org/* https://sastek.org/:splat 301!
 http://www.sastek.org/* https://sastek.org/:splat 301!
 http://sastek.org/* https://sastek.org/:splat 301!
+
+# Dynamic fallback for newly created admin events (static pre-rendered routes take precedence)
+/etkinlikler/:slug /etkinlikler/detay/ 200
+/en/events/:slug /en/events/detail/ 200

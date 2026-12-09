@@ -1,21 +1,257 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
 import { formatDate, t } from '../../lib/content';
+import { safeHref } from '../../lib/safeUrl';
 import type { EventItem, Locale } from '../../types/content';
-interface Props { locale: Locale; event: EventItem; }
-const { locale, event } = Astro.props;
-const title=t(event.title,locale); const back=locale==='tr'?'/etkinlikler':'/en/events';
-const showDetails = event.showDetails !== false;
+
+interface Props {
+  locale: Locale;
+  event?: EventItem;
+  isDynamicShell?: boolean;
+}
+
+const { locale, event, isDynamicShell = false } = Astro.props;
+const title = event
+  ? t(event.title, locale)
+  : locale === 'tr' ? 'Etkinlik Detayı' : 'Event Details';
+const summary = event
+  ? t(event.summary, locale)
+  : locale === 'tr' ? 'SASTEK etkinlik detayları.' : 'SASTEK event details.';
+const back = locale === 'tr' ? '/etkinlikler' : '/en/events';
+const showDetails = event ? event.showDetails !== false : false;
 const statusLabels: Record<EventItem['status'], Record<Locale, string>> = {
   planned: { tr: 'Planlanıyor', en: 'Planned' },
   active: { tr: 'Aktif', en: 'Active' },
   past: { tr: 'Tamamlandı', en: 'Completed' },
 };
+const safeAppUrl = event?.applicationUrl ? safeHref(event.applicationUrl) : '#';
+const safeImage = event?.image ? safeHref(event.image) : '/images/events/coffeetalk.png';
+const initialImage = safeImage !== '#' ? safeImage : '/images/events/coffeetalk.png';
 ---
-<BaseLayout title={title} description={t(event.summary,locale)} locale={locale} image={event.image}>
-  <article>
-    <header class="detail-head"><div class="container"><a class="back" href={back}>← {locale==='tr'?'Tüm etkinlikler':'All events'}</a><div class="detail-grid"><div><span class="chip">{t(event.category,locale)}</span><h1 class="title">{title}</h1><p class="muted lead">{t(event.summary,locale)}</p></div><div class="visual glass"><img src={event.image} alt={title} width="700" height="460" /></div></div></div></header>
-    <section class="section"><div class={`container content-grid ${!showDetails ? 'no-details' : ''}`}><div><p class="eyebrow">{locale==='tr'?'Etkinlik hakkında':'About the event'}</p><p class="body">{t(event.description,locale)}</p>{event.applicationUrl&&<a class="btn btn-primary" href={event.applicationUrl}>{locale==='tr'?'Başvuru bağlantısı':'Application link'} ↗</a>}</div>{showDetails && <aside class="glass"><div><span>{locale==='tr'?'Tarih':'Date'}</span><b>{formatDate(event.date,locale)}</b></div><div><span>{locale==='tr'?'Konum':'Location'}</span><b>{t(event.location,locale)}</b></div><div><span>{locale==='tr'?'Durum':'Status'}</span><b>{statusLabels[event.status][locale]}</b></div></aside>}</div></section>
-  </article>
+
+<BaseLayout title={title} description={summary} locale={locale} image={initialImage} noindex={isDynamicShell}>
+  <div
+    data-event-detail-root
+    data-locale={locale}
+    data-slug={event?.slug || ''}
+    data-dynamic-shell={isDynamicShell ? 'true' : 'false'}
+    data-api="https://admin.sastek.org/api"
+  >
+    <div class="container state-box" data-event-loading style={isDynamicShell && !event ? '' : 'display:none;'}>
+      <p class="muted">{locale === 'tr' ? 'Etkinlik bilgileri yükleniyor...' : 'Loading event details...'}</p>
+    </div>
+
+    <div class="container state-box" data-event-not-found style="display:none;">
+      <a class="back" href={back}>← {locale === 'tr' ? 'Tüm etkinlikler' : 'All events'}</a>
+      <h1 class="title">{locale === 'tr' ? 'Etkinlik bulunamadı' : 'Event not found'}</h1>
+      <p class="muted">{locale === 'tr' ? 'Aradığınız etkinlik kaldırılmış veya henüz yayınlanmamış olabilir.' : 'The event you are looking for may have been removed or is not yet published.'}</p>
+    </div>
+
+    <article data-event-article style={isDynamicShell && !event ? 'display:none;' : ''}>
+      <header class="detail-head">
+        <div class="container">
+          <a class="back" href={back}>← {locale === 'tr' ? 'Tüm etkinlikler' : 'All events'}</a>
+          <div class="detail-grid">
+            <div>
+              <span class="chip" data-field="category">{event ? t(event.category, locale) : ''}</span>
+              <h1 class="title" data-field="title">{event ? title : ''}</h1>
+              <p class="muted lead" data-field="summary">{event ? summary : ''}</p>
+            </div>
+            <div class="visual glass">
+              <img data-field="image" src={initialImage} alt={title} width="700" height="460" />
+            </div>
+          </div>
+        </div>
+      </header>
+      <section class="section">
+        <div class={`container content-grid ${!showDetails ? 'no-details' : ''}`} data-field="content-grid">
+          <div>
+            <p class="eyebrow">{locale === 'tr' ? 'Etkinlik hakkında' : 'About the event'}</p>
+            <p class="body" data-field="description">{event ? t(event.description, locale) : ''}</p>
+            <a
+              class="btn btn-primary"
+              data-field="application-link"
+              href={safeAppUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              style={safeAppUrl !== '#' ? '' : 'display:none;'}
+            >
+              {locale === 'tr' ? 'Başvuru bağlantısı' : 'Application link'} ↗
+            </a>
+          </div>
+          <aside class="glass" data-field="details-aside" style={showDetails ? '' : 'display:none;'}>
+            <div>
+              <span>{locale === 'tr' ? 'Tarih' : 'Date'}</span>
+              <b data-field="date">{event ? formatDate(event.date, locale) : ''}</b>
+            </div>
+            <div>
+              <span>{locale === 'tr' ? 'Konum' : 'Location'}</span>
+              <b data-field="location">{event ? t(event.location, locale) : ''}</b>
+            </div>
+            <div>
+              <span>{locale === 'tr' ? 'Durum' : 'Status'}</span>
+              <b data-field="status">{event ? statusLabels[event.status][locale] : ''}</b>
+            </div>
+          </aside>
+        </div>
+      </section>
+    </article>
+  </div>
 </BaseLayout>
-<style>.detail-head{padding:4rem 0;border-bottom:1px solid rgba(84,119,151,.16)}.back{display:inline-block;margin-bottom:2rem;color:#ff9a62;font-weight:800}.detail-grid{display:grid;grid-template-columns:1fr .8fr;gap:4rem;align-items:center}.detail-grid h1{margin:.8rem 0}.lead{font-size:1.1rem}.visual{position:relative;display:grid;place-items:center;min-height:320px;border-radius:1.3rem;overflow:hidden;background:radial-gradient(circle at 50% 35%,rgba(31,74,112,.52),rgba(6,18,32,.96) 68%)}.visual img{width:80%;height:240px;object-fit:contain}.content-grid{display:grid;grid-template-columns:1.2fr .8fr;gap:5rem}.content-grid.no-details{grid-template-columns:minmax(0,760px)}.body{font-size:1.2rem;color:#d3e0ec;max-width:720px}.content-grid aside{border-radius:1rem;padding:1.5rem}.content-grid aside div{display:grid;gap:.25rem;padding:1rem 0;border-bottom:1px solid rgba(84,119,151,.18)}.content-grid aside div:last-child{border:0}.content-grid aside span{color:#8fa6bb;font-size:.75rem;text-transform:uppercase;letter-spacing:.12em}@media(max-width:760px){.detail-grid,.content-grid{grid-template-columns:1fr;gap:2rem}}</style>
+
+<script>
+  import { safeHref } from '../../lib/safeUrl';
+
+  (async () => {
+    const root = document.querySelector<HTMLElement>('[data-event-detail-root]');
+    if (!root) return;
+
+    const locale = (root.dataset.locale === 'en' ? 'en' : 'tr') as 'tr' | 'en';
+    const isDynamicShell = root.dataset.dynamicShell === 'true';
+    const apiBase = root.dataset.api || 'https://admin.sastek.org/api';
+
+    const loadingEl = root.querySelector<HTMLElement>('[data-event-loading]');
+    const notFoundEl = root.querySelector<HTMLElement>('[data-event-not-found]');
+    const articleEl = root.querySelector<HTMLElement>('[data-event-article]');
+
+    function resolveSlug(): string {
+      const preset = (root?.dataset.slug || '').trim();
+      if (preset) return preset;
+      const pathname = window.location.pathname.replace(/\/+$/, '');
+      const prefix = locale === 'en' ? '/en/events/' : '/etkinlikler/';
+      if (!pathname.startsWith(prefix)) return '';
+      const rest = pathname.slice(prefix.length).split('/')[0] || '';
+      if (!rest || rest === 'detay' || rest === 'detail') return '';
+      try {
+        return decodeURIComponent(rest);
+      } catch {
+        return rest;
+      }
+    }
+
+    function showNotFound() {
+      if (loadingEl) loadingEl.style.display = 'none';
+      if (articleEl) articleEl.style.display = 'none';
+      if (notFoundEl) notFoundEl.style.display = '';
+    }
+
+    const slug = resolveSlug();
+    if (!slug) {
+      if (isDynamicShell) showNotFound();
+      return;
+    }
+
+    const statusLabels: Record<string, { tr: string; en: string }> = {
+      planned: { tr: 'Planlanıyor', en: 'Planned' },
+      active: { tr: 'Aktif', en: 'Active' },
+      past: { tr: 'Tamamlandı', en: 'Completed' },
+    };
+
+    try {
+      const res = await fetch(`${apiBase}/events`);
+      if (!res.ok) {
+        if (isDynamicShell) showNotFound();
+        return;
+      }
+      const list = await res.json();
+      if (!Array.isArray(list)) {
+        if (isDynamicShell) showNotFound();
+        return;
+      }
+
+      const activeList = list.filter((e: any) => e && e.is_active !== 0 && e.is_active !== false);
+      const found =
+        activeList.find((e: any) => String(e.slug || '').trim() === slug) ||
+        activeList.find((e: any) => String(e.slug || '').trim().toLowerCase() === slug.toLowerCase());
+
+      if (!found) {
+        if (isDynamicShell) showNotFound();
+        return;
+      }
+
+      const titleText = String(locale === 'tr' ? (found.title_tr || '') : (found.title_en || found.title_tr || ''));
+      const summaryText = String(locale === 'tr' ? (found.summary_tr || '') : (found.summary_en || found.summary_tr || ''));
+      const descText = String(locale === 'tr' ? (found.description_tr || '') : (found.description_en || found.description_tr || ''));
+      const categoryText = String(locale === 'tr' ? (found.category_tr || 'Etkinlik') : (found.category_en || found.category_tr || 'Event'));
+      const locationText = String(locale === 'tr' ? (found.location_tr || 'Konum güncellenecek') : (found.location_en || found.location_tr || 'To be announced'));
+      const rawStatus = String(found.status || 'planned').toLowerCase();
+      const statusText = (statusLabels[rawStatus] || statusLabels.planned)[locale];
+      const dateText = found.date
+        ? new Intl.DateTimeFormat(locale === 'tr' ? 'tr-TR' : 'en-GB', { day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(found.date))
+        : (locale === 'tr' ? 'Tarih güncellenecek' : 'Date to be announced');
+
+      const rawImg = typeof found.image_url === 'string' && found.image_url.trim()
+        ? found.image_url.trim()
+        : '/images/events/coffeetalk.png';
+      const checkedImg = safeHref(rawImg);
+      const finalImg = checkedImg !== '#' ? checkedImg : '/images/events/coffeetalk.png';
+
+      const q = <T extends HTMLElement>(field: string) => root.querySelector<T>(`[data-field="${field}"]`);
+      const catEl = q('category');
+      const titleEl = q('title');
+      const summaryEl = q('summary');
+      const imgEl = q<HTMLImageElement>('image');
+      const descEl = q('description');
+      const appLinkEl = q<HTMLAnchorElement>('application-link');
+      const contentGridEl = q('content-grid');
+      const asideEl = q('details-aside');
+      const dateEl = q('date');
+      const locEl = q('location');
+      const statusEl = q('status');
+
+      if (titleText) document.title = titleText.includes('SASTEK') ? titleText : `${titleText} | SASTEK`;
+      if (catEl) catEl.textContent = categoryText;
+      if (titleEl) titleEl.textContent = titleText;
+      if (summaryEl) summaryEl.textContent = summaryText;
+      if (imgEl) {
+        imgEl.setAttribute('src', finalImg);
+        imgEl.setAttribute('alt', titleText);
+      }
+      if (descEl) descEl.textContent = descText;
+
+      if (appLinkEl) {
+        const checkedApp = found.application_url ? safeHref(found.application_url) : '#';
+        if (checkedApp !== '#') {
+          appLinkEl.setAttribute('href', checkedApp);
+          appLinkEl.style.display = '';
+        } else {
+          appLinkEl.setAttribute('href', '#');
+          appLinkEl.style.display = 'none';
+        }
+      }
+
+      const showDetails = Boolean(found.show_details === 1 || found.show_details === true);
+      if (contentGridEl) contentGridEl.classList.toggle('no-details', !showDetails);
+      if (asideEl) asideEl.style.display = showDetails ? '' : 'none';
+      if (dateEl) dateEl.textContent = dateText;
+      if (locEl) locEl.textContent = locationText;
+      if (statusEl) statusEl.textContent = statusText;
+
+      if (loadingEl) loadingEl.style.display = 'none';
+      if (notFoundEl) notFoundEl.style.display = 'none';
+      if (articleEl) articleEl.style.display = '';
+    } catch {
+      if (isDynamicShell) showNotFound();
+    }
+  })();
+</script>
+
+<style>
+  .state-box{padding:5rem 0;min-height:45vh}
+  .state-box h1{margin:.8rem 0}
+  .detail-head{padding:4rem 0;border-bottom:1px solid rgba(84,119,151,.16)}
+  .back{display:inline-block;margin-bottom:2rem;color:#ff9a62;font-weight:800}
+  .detail-grid{display:grid;grid-template-columns:1fr .8fr;gap:4rem;align-items:center}
+  .detail-grid h1{margin:.8rem 0}
+  .lead{font-size:1.1rem}
+  .visual{position:relative;display:grid;place-items:center;min-height:320px;border-radius:1.3rem;overflow:hidden;background:radial-gradient(circle at 50% 35%,rgba(31,74,112,.52),rgba(6,18,32,.96) 68%)}
+  .visual img{width:80%;height:240px;object-fit:contain}
+  .content-grid{display:grid;grid-template-columns:1.2fr .8fr;gap:5rem}
+  .content-grid.no-details{grid-template-columns:minmax(0,760px)}
+  .body{font-size:1.2rem;color:#d3e0ec;max-width:720px}
+  .content-grid aside{border-radius:1rem;padding:1.5rem}
+  .content-grid aside div{display:grid;gap:.25rem;padding:1rem 0;border-bottom:1px solid rgba(84,119,151,.18)}
+  .content-grid aside div:last-child{border:0}
+  .content-grid aside span{color:#8fa6bb;font-size:.75rem;text-transform:uppercase;letter-spacing:.12em}
+  @media(max-width:760px){.detail-grid,.content-grid{grid-template-columns:1fr;gap:2rem}}
+</style>

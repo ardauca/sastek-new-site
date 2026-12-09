@@ -23,10 +23,10 @@ try {
           id: String(e.id),
           slug: e.slug,
           title: { tr: e.title_tr, en: e.title_en || e.title_tr },
-          summary: { tr: e.summary_tr || '', en: e.summary_en || '' },
-          description: { tr: e.description_tr || '', en: e.description_en || '' },
-          category: { tr: e.category_tr || 'Etkinlik', en: e.category_en || 'Event' },
-          location: { tr: e.location_tr || 'Konum güncellenecek', en: e.location_en || 'To be announced' },
+          summary: { tr: e.summary_tr || '', en: e.summary_en || e.summary_tr || '' },
+          description: { tr: e.description_tr || '', en: e.description_en || e.description_tr || '' },
+          category: { tr: e.category_tr || 'Etkinlik', en: e.category_en || e.category_tr || 'Event' },
+          location: { tr: e.location_tr || 'Konum güncellenecek', en: e.location_en || e.location_tr || 'To be announced' },
           image: e.image_url || '/images/events/coffeetalk.png',
           status: (['planned', 'active', 'past'].includes(e.status) ? e.status : 'planned') as EventStatus,
           isFeatured: Boolean(e.is_featured),
@@ -81,8 +81,8 @@ const desc  = locale === 'tr' ? 'Teknik bilgi, sektör deneyimi ve güçlü bir 
 
       gridContainer.innerHTML = apiEvents.map((e: any) => {
         const titleText = pageLocale === 'tr' ? e.title_tr : (e.title_en || e.title_tr);
-        const summaryText = pageLocale === 'tr' ? (e.summary_tr || '') : (e.summary_en || '');
-        const categoryText = pageLocale === 'tr' ? (e.category_tr || 'Etkinlik') : (e.category_en || 'Event');
+        const summaryText = pageLocale === 'tr' ? (e.summary_tr || '') : (e.summary_en || e.summary_tr || '');
+        const categoryText = pageLocale === 'tr' ? (e.category_tr || 'Etkinlik') : (e.category_en || e.category_tr || 'Event');
         let image = e.image_url || '/images/events/coffeetalk.png';
         if (image.startsWith('/images/')) image = 'https://sastek.org' + image;
 

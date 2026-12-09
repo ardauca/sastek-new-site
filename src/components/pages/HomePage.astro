@@ -9,6 +9,7 @@ import { partners as staticPartners } from '../../data/partners';
 import { sponsors as staticSponsors } from '../../data/sponsors';
 import { gallery as staticGallery } from '../../data/gallery';
 import { site } from '../../data/site';
+import { safeExternalHref } from '../../lib/safeUrl';
 import type { Locale, EventItem, Partner } from '../../types/content';
 
 interface Props { locale: Locale; }
@@ -40,10 +41,10 @@ const featuredEvents: EventItem[] = (rawEvents !== null)
         id: String(e.id),
         slug: e.slug,
         title: { tr: e.title_tr, en: e.title_en || e.title_tr },
-        summary: { tr: e.summary_tr || '', en: e.summary_en || '' },
-        description: { tr: e.description_tr || '', en: e.description_en || '' },
-        category: { tr: e.category_tr || 'Etkinlik', en: e.category_en || 'Event' },
-        location: { tr: e.location_tr || 'Konum güncellenecek', en: e.location_en || 'To be announced' },
+        summary: { tr: e.summary_tr || '', en: e.summary_en || e.summary_tr || '' },
+        description: { tr: e.description_tr || '', en: e.description_en || e.description_tr || '' },
+        category: { tr: e.category_tr || 'Etkinlik', en: e.category_en || e.category_tr || 'Event' },
+        location: { tr: e.location_tr || 'Konum güncellenecek', en: e.location_en || e.location_tr || 'To be announced' },
         image: e.image_url || '/images/events/coffeetalk.png',
         status: e.status || 'planned',
         isFeatured: Boolean(e.is_featured),
@@ -80,7 +81,7 @@ const featuredSponsors = (rawSponsors !== null)
 
 const featuredGallery = (rawGallery !== null && rawGallery.length > 0)
   ? rawGallery.slice(0, 3)
-  : (rawGallery === null ? staticGallery.slice(0, 3).map(g => ({ url: g.src, caption_tr: g.alt.tr })) : []);
+  : (rawGallery === null ? staticGallery.slice(0, 3).map(g => ({ url: g.src, caption_tr: g.alt.tr, caption_en: g.alt.en })) : []);
 
 const path = (tr: string, en: string) => locale === 'tr' ? tr : `/en${en}`;
 const copy = locale === 'tr' ? {
@@ -169,8 +170,9 @@ const pageTitle = locale === 'tr'
         {featuredSponsors.map((sponsor: any) => {
           let logo = sponsor.logo_url?.startsWith('/images/') ? 'https://sastek.org' + sponsor.logo_url : (sponsor.logo_url || sponsor.logo || '');
           const inner = <img src={logo} alt={`${sponsor.name} logo`} loading="lazy" />;
-          return sponsor.website ? (
-            <a href={sponsor.website} target="_blank" rel="noopener noreferrer" class="sponsor-slot" title={sponsor.name}>
+          const safeSite = safeExternalHref(sponsor.website);
+          return safeSite !== '#' ? (
+            <a href={safeSite} target="_blank" rel="noopener noreferrer" class="sponsor-slot" title={sponsor.name}>
               {inner}
             </a>
           ) : (
@@ -192,7 +194,7 @@ const pageTitle = locale === 'tr'
       <SectionHeading eyebrow={locale==='tr'?'SASTEK / GALERİ':'SASTEK / GALLERY'} title={copy.galleryTitle} text={copy.galleryText} />
       <div class="gallery-preview" id="home-gallery-grid">
         {featuredGallery.map((item: any, index: number) => (
-          <img class={`g${index+1}`} src={(item.url || item.src)?.startsWith('/images/') ? 'https://sastek.org' + (item.url || item.src) : (item.url || item.src)} alt={item.caption_tr || 'SASTEK Fotoğraf'} width="720" height="520" loading="lazy" />
+          <img class={`g${index+1}`} src={(item.url || item.src)?.startsWith('/images/') ? 'https://sastek.org' + (item.url || item.src) : (item.url || item.src)} alt={locale === 'tr' ? (item.caption_tr || 'SASTEK Fotoğraf') : (item.caption_en || item.caption_tr || 'SASTEK Photo')} width="720" height="520" loading="lazy" />
         ))}
       </div>
       <div class="section-link"><a class="btn btn-secondary" href={path('/galeri','/gallery')}>{copy.all} →</a></div>
@@ -212,6 +214,8 @@ const pageTitle = locale === 'tr'
 </BaseLayout>
 
 <script>
+  import { safeExternalHref } from '../../lib/safeUrl';
+
   (async () => {
     const isEn = document.documentElement.lang === 'en' || window.location.pathname.startsWith('/en');
     const apiBase = 'https://admin.sastek.org/api';
@@ -239,8 +243,9 @@ const pageTitle = locale === 'tr'
                 let logo = s.logo_url || '';
                 if (logo.startsWith('/images/')) logo = 'https://sastek.org' + logo;
                 const imgHtml = `<img src="${escapeHtml(logo)}" alt="${escapeHtml(s.name)} logo" loading="lazy" />`;
-                if (s.website) {
-                  return `<a href="${escapeHtml(s.website)}" target="_blank" rel="noopener noreferrer" class="sponsor-slot" title="${escapeHtml(s.name)}">${imgHtml}</a>`;
+                const safeSite = safeExternalHref(s.website);
+                if (safeSite !== '#') {
+                  return `<a href="${escapeHtml(safeSite)}" target="_blank" rel="noopener noreferrer" class="sponsor-slot" title="${escapeHtml(s.name)}">${imgHtml}</a>`;
                 }
                 return `<div class="sponsor-slot" title="${escapeHtml(s.name)}">${imgHtml}</div>`;
               }).join('');
@@ -268,9 +273,10 @@ const pageTitle = locale === 'tr'
                 let img = e.image_url || '/images/events/coffeetalk.png';
                 if (img.startsWith('/images/')) img = 'https://sastek.org' + img;
                 const titleText = isEn ? (e.title_en || e.title_tr) : e.title_tr;
-                const categoryText = isEn ? (e.category_en || 'Event') : (e.category_tr || 'Etkinlik');
-                const summaryText = isEn ? (e.summary_en || '') : (e.summary_tr || '');
-                const eventLink = isEn ? `/en/events/${escapeHtml(e.slug)}` : `/etkinlikler/${escapeHtml(e.slug)}`;
+                const categoryText = isEn ? (e.category_en || e.category_tr || 'Event') : (e.category_tr || 'Etkinlik');
+                const summaryText = isEn ? (e.summary_en || e.summary_tr || '') : (e.summary_tr || '');
+                const safeSlug = encodeURIComponent(String(e.slug || ''));
+                const eventLink = escapeHtml(isEn ? `/en/events/${safeSlug}` : `/etkinlikler/${safeSlug}`);
                 return `<article class="event-card glass">
                   <a href="${eventLink}" class="visual"><img src="${escapeHtml(img)}" alt="${escapeHtml(titleText)}" /></a>
                   <div class="body">

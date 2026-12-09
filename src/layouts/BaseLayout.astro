@@ -4,10 +4,11 @@ import Header from '../components/layout/Header.astro';
 import Footer from '../components/layout/Footer.astro';
 import DepthStars from '../components/ui/DepthStars.astro';
 import { site } from '../data/site';
+import { safeJsonForScript } from '../lib/safeUrl';
 import type { Locale } from '../types/content';
 
-interface Props { title: string; description: string; locale?: Locale; image?: string; }
-const { title, description, locale = 'tr', image = '/images/logo/sastek-logo.png' } = Astro.props;
+interface Props { title: string; description: string; locale?: Locale; image?: string; noindex?: boolean; }
+const { title, description, locale = 'tr', image = '/images/logo/sastek-logo.png', noindex = false } = Astro.props;
 const cleanPath = Astro.url.pathname.replace(/\/$/, '') || '/';
 const canonical = new URL(cleanPath, site.url).href;
 const fullTitle = title.includes('SASTEK') ? title : `${title} | SASTEK`;
@@ -36,10 +37,16 @@ const xDefaultUrl = new URL(trPath, site.url).href;
     <meta name="generator" content={Astro.generator} />
     <meta name="theme-color" content="#071526" />
     <meta name="description" content={description} />
-    <link rel="canonical" href={canonical} />
-    <link rel="alternate" hreflang="tr" href={trUrl} />
-    <link rel="alternate" hreflang="en" href={enUrl} />
-    <link rel="alternate" hreflang="x-default" href={xDefaultUrl} />
+    {noindex ? (
+      <meta name="robots" content="noindex, nofollow" />
+    ) : (
+      <>
+        <link rel="canonical" href={canonical} />
+        <link rel="alternate" hreflang="tr" href={trUrl} />
+        <link rel="alternate" hreflang="en" href={enUrl} />
+        <link rel="alternate" hreflang="x-default" href={xDefaultUrl} />
+      </>
+    )}
     <link rel="icon" type="image/png" href="/favicon-96x96.png?v=1" sizes="96x96" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2" />
     <link rel="shortcut icon" href="/favicon.ico?v=1" />
@@ -57,7 +64,7 @@ const xDefaultUrl = new URL(trPath, site.url).href;
     <meta name="twitter:title" content={fullTitle} />
     <meta name="twitter:description" content={description} />
     <meta name="twitter:image" content={new URL(image, site.url).href} />
-    <script type="application/ld+json" is:inline set:html={JSON.stringify({
+    <script type="application/ld+json" is:inline set:html={safeJsonForScript({
       "@context": "https://schema.org",
       "@type": "StudentOrganization",
       "name": "SASTEK",
